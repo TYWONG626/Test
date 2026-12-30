@@ -9,7 +9,7 @@ Phase 2 (apply):    send the compare job_id + your choices → 04→05 → downl
 
 Usage
 -----
-    # Full two-phase flow (default): runs phase 1, pauses for review, then phase 2 with --all
+    # Phase 1 only (default): get the Excel to review
     python call_api.py
 
     # Phase 1 only (just get the Excel to review)
@@ -27,9 +27,12 @@ Requires the ``requests`` package:
 from __future__ import annotations
 
 import argparse
+import os
+import re
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 try:
     import requests
@@ -39,9 +42,28 @@ except ImportError:
     sys.exit(1)
 
 
-DEFAULT_ADDRESS = "http://10.254.224.3:8000"
-DEFAULT_KEY = "adNkvy9SS46FczgS9lorSTQhQdauvZ-i8IjaFvPZrRg"
+# PC name + /route. The Wi-Fi address is not stored here.
+DEFAULT_ADDRESS = "http://WORKING:8000/route"
 DEFAULT_INPUTS = Path(__file__).resolve().parent / "inputs"
+
+
+def _address_ok(address: str) -> str:
+    """Accept the PC name (or localhost) and require the /route path."""
+    base = address.rstrip("/")
+    parsed = urlparse(base)
+    host = (parsed.hostname or "").strip()
+    path = (parsed.path or "").rstrip("/")
+    if path != "/route":
+        print("Call the server through /route.")
+        print("Example: http://WORKING:8000/route")
+        sys.exit(1)
+    if host not in {"localhost", "127.0.0.1", "::1"} and (
+        re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host) or ":" in host
+    ):
+        print("Use the server PC name, not its Wi-Fi address.")
+        print("Example: http://WORKING:8000/route")
+        sys.exit(1)
+    return base
 
 
 def _inputs_ok(inputs: Path) -> tuple[Path, Path, Path, Path]:
@@ -185,16 +207,24 @@ def download_results(base: str, headers: dict, job_id: str, out: Path) -> None:
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--address", default=DEFAULT_ADDRESS, help=f"API base URL (default: {DEFAULT_ADDRESS})")
-    p.add_argument("--key", default=DEFAULT_KEY, help="API key (X-API-Key header)")
+    p.add_argument(
+        "--address",
+        default=os.environ.get("VISIO_API", DEFAULT_ADDRESS),
+        help=f"API base URL. PC name plus /route (default: {DEFAULT_ADDRESS})",
+    )
+    p.add_argument(
+        "--key",
+        default=os.environ.get("API_KEY", ""),
+        help="API key (X-API-Key header). Or set the API_KEY environment variable.",
+    )
     p.add_argument("--inputs", default=str(DEFAULT_INPUTS), help=f"Inputs folder (default: {DEFAULT_INPUTS})")
     p.add_argument("--out", default="", help="Output zip (default: compare.zip / apply.zip)")
     p.add_argument("--interval", type=int, default=30, help="Poll interval seconds (default: 30)")
     p.add_argument("--no-cleanup", action="store_true", help="Do not delete the job on the server after download")
 
     # Phase control
-    p.add_argument("--phase", choices=["both", "compare", "apply"], default="both",
-                   help="both = phase 1 then phase 2 (default); compare = phase 1 only; apply = phase 2 only")
+    p.add_argument("--phase", choices=["both", "compare", "apply"], default="compare",
+                   help="compare = phase 1 only (default); apply = phase 2 only; both = phase 1 then phase 2")
     p.add_argument("--compare-job", default="", help="compare job_id (required for --phase apply)")
     # Phase 2 choices
     p.add_argument("--categories", default="",
@@ -236,8 +266,13 @@ def main() -> int:
         prepare(Path(args.inputs))
         return 0
 
-    base = args.address.rstrip("/")
-    headers = {"X-API-Key": args.key}
+    base = _address_ok(args.address)
+    key = (args.key or "").strip()
+    if not key:
+        print("Pass --key, or set the API_KEY environment variable.")
+        print("Use the key from the window that started the server.")
+        return 1
+    headers = {"X-API-Key": key}
     soft = not args.no_soft
     allow_mixed = not args.no_mixed
 
