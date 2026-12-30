@@ -1,19 +1,10 @@
 # Docs
 
-Operator guide: [Visio_document.md](./Visio_document.md). Target length about seven to eight pages with the diagrams.
+Short guide for the AP catalog and Visio compare.
 
-| You need | Section |
-|----------|---------|
-| Every call on one page | Resources |
-| Header and 401 / 500 | Auth |
-| Files in, zip out | Inputs, Outputs |
-| Start the server and the client | Server PC, Client PC |
-| Phase 1 form, 202 links, PowerShell | POST /route/run-to-compare |
-| Sample progress / status / log | Watch a job |
-| Phase 2 form and PowerShell | POST /route/apply-edits |
-| 01 through 05 | Steps |
-| How long files stay | Keep and delete |
-| Symptom → cause → fix | Common failures |
-| Network, `.vsd`, new or messy drawings | Limits |
+| File | Use |
+|------|-----|
+| [Visio_document.md](./Visio_document.md) | Overview, input, output, process, limitations, and additional readings |
+| [logic_charts](./logic_charts) | Flowchart images used by the guide |
 
-Diagrams are in `logic_charts/`. Edit the `.mmd` file, then run `render_logic_charts.py`.
+Read `Visio_document.md` for the run. Use Additional readings when you call the API by hand.
