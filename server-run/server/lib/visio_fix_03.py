@@ -27,6 +27,7 @@ from common import (  # noqa: E402
 _LIB = Path(__file__).resolve().parent
 if str(_LIB) not in sys.path:
     sys.path.insert(0, str(_LIB))
+from compare_headers import canonical_header, header_has_catalog_name  # noqa: E402
 
 FIX_AP_NAME = "ap_name"
 FIX_AP_IP = "ap_ip"
@@ -41,20 +42,37 @@ STORY_SKIP_AUTO_FIX = frozenset(
         "Potential migration (old AP)",
         "Migration (both sources offline)",
         "Migration (DNAC old, NCE new)",
+        "Review the old migration AP",
+        "Review the potential old migration AP",
+        "Confirm both migration sources are down",
+        "Review migration on the same row",
         "Dead AP, do not add in Visio",
+        "Confirm this AP is down",
         "Visio only",
+        "Check this Visio AP on site",
         "Review",
+        "Review this AP",
         "Review [both up — same place or IP, not migration]",
+        "Check which AP is live",
         "Review [weak link — AP name, port, IP on drawing]",
+        "Check the weak Visio link",
     }
 )
 
 
 def _story_blocks_auto_fix(story: str) -> bool:
     story = _c(story)
-    if story in STORY_SKIP_AUTO_FIX:
+    base = story.split("; ", 1)[0]
+    if story in STORY_SKIP_AUTO_FIX or base in STORY_SKIP_AUTO_FIX:
         return True
-    return story.startswith("Review [")
+    if story.startswith("Review [") or base.startswith("Review ["):
+        return True
+    try:
+        from story_03 import is_review_story
+
+        return is_review_story(story)
+    except ImportError:
+        return False
 
 
 def _c(value: Any) -> str:
@@ -98,6 +116,115 @@ def _row_key(row: dict) -> tuple[str, str, str, str]:
     )
 
 
+def _is_soft_name_pair(row: dict) -> bool:
+    """True for an unpaired catalog row with a soft Path A Visio name hint."""
+    if row.get("paired"):
+        return False
+    hint = row.get("soft_hint")
+    if hint is True or _yes(hint):
+        return True
+    story = _c(row.get("story_bucket") or row.get("bucket")).casefold()
+    return "soft name pair" in story
+
+
+def _plan_soft_name_pair_fix(row: dict, M: Any) -> bool:
+    """Plan the Visio text a phase-2 --soft write would apply.
+
+    03 marks the row ready and names the catalog target. Step 04 writes that
+    text only when --soft is on. Identity Review and a missing Visio shape
+    stay blocked.
+    """
+    if not _is_soft_name_pair(row):
+        return False
+
+    row["visio_problem_types"] = ""
+    row["visio_fix_ready"] = "no"
+    row["visio_fix_ap_name"] = ""
+    row["visio_fix_ip"] = ""
+    row["visio_fix_port"] = ""
+
+    visio = display_name(
+        _c(row.get("visio_ap_name") or row.get("nearest_visio_ap_name"))
+    )
+    dnac = display_name(_c(row.get("dnac_ap_name")))
+    rec_ap = _c(row.get("recommend_visio_ap_name"))
+    rec_port = _c(row.get("recommend_visio_port"))
+    port_status = _c(row.get("port_status"))
+    dnac_port = _c(row.get("dnac_port"))
+    trusted_ip = _c(row.get("trusted_ip"))
+    trusted_norm = normalize_ip(trusted_ip)
+    visio_ip = _c(row.get("visio_ip"))
+    visio_ip_canon = canonical_visio_ip(visio_ip, _c(row.get("visio_ip_canon")))
+    ip_read = _c(row.get("visio_ip_read"))
+
+    blocks: list[str] = []
+    if _c(row.get("source_conflict")):
+        blocks.append("source uplink conflict — no auto Visio write")
+    if _c(row.get("mac_conflict")):
+        blocks.append("MAC conflict — no auto Visio write")
+    identity_mismatch = _c(row.get("source_identity_mismatch"))
+    if not identity_mismatch:
+        try:
+            from story_03 import source_identity_mismatch
+
+            identity_mismatch = source_identity_mismatch(row)
+            row["source_identity_mismatch"] = identity_mismatch
+        except ImportError:
+            identity_mismatch = ""
+    if identity_mismatch:
+        blocks.append("DNAC/NCE/LLDP identity differs — no auto Visio write")
+    if not visio:
+        blocks.append("soft name pair has no suggested Visio name")
+    if not _c(row.get("visio_source_file") or row.get("source_file")):
+        blocks.append("soft name pair has no Visio drawing")
+
+    problems: set[str] = set()
+    notes: list[str] = [
+        "Soft name pair planned. Phase 2 soft=true writes the recommended Visio text. "
+        "Phase 2 soft=false leaves this row for a person."
+    ]
+    if dnac and visio and normalize_name(dnac) != normalize_name(visio):
+        problems.add(FIX_AP_NAME)
+        row["visio_fix_ap_name"] = M.extract_recommended_ap(rec_ap) or dnac
+        notes.append(
+            f"Update Visio AP name to match catalog: {row['visio_fix_ap_name']}"
+        )
+    if (
+        trusted_norm
+        and visio_ip_canon
+        and visio_ip_canon != trusted_norm
+        and (ip_read == "exact" or not ip_read)
+    ):
+        problems.add(FIX_AP_IP)
+        row["visio_fix_ip"] = trusted_ip
+        notes.append(f"Update Visio IP to match catalog: {trusted_ip}")
+    elif trusted_norm and not visio_ip:
+        problems.add(FIX_AP_IP)
+        row["visio_fix_ip"] = trusted_ip
+        notes.append(f"Write catalog IP on Visio: {trusted_ip}")
+    if (
+        port_status == "differ"
+        and M.is_valid_dnac_port(dnac_port)
+        and rec_port.startswith(getattr(M, "REC_PORT_UPDATE_PREFIX", "Update Visio port to: "))
+    ):
+        problems.add(FIX_AP_PORT)
+        prefix = getattr(M, "REC_PORT_UPDATE_PREFIX", "Update Visio port to: ")
+        port_val = rec_port.replace(prefix, "", 1).strip()
+        row["visio_fix_port"] = port_val or dnac_port
+        notes.append(f"Update Visio port to: {row['visio_fix_port']}")
+
+    if problems:
+        row["visio_problem_types"] = _problem_list(problems)
+    ready = bool(problems) and not blocks
+    row["visio_fix_ready"] = "yes" if ready else "no"
+    if ready:
+        row["visio_fix_note"] = "; ".join(notes)
+    else:
+        parts = blocks + (notes if problems else ["soft name pair has no Visio text to write"])
+        row["visio_fix_note"] = "; ".join(parts)
+    return True
+
+
 def classify_visio_fix_row(row: dict, *, M: Any | None = None) -> None:
     """Set visio_problem_types, visio_fix_* targets, visio_fix_ready on one row."""
     if M is None:
@@ -111,6 +238,8 @@ def classify_visio_fix_row(row: dict, *, M: Any | None = None) -> None:
     row.setdefault("visio_fix_note", "")
 
     if not row.get("paired"):
+        if _plan_soft_name_pair_fix(row, M):
+            return
         row["visio_fix_note"] = "not paired to Visio"
         return
 
@@ -120,14 +249,31 @@ def classify_visio_fix_row(row: dict, *, M: Any | None = None) -> None:
         apply_block.append("source uplink conflict — no auto Visio write")
     if _c(row.get("mac_conflict")):
         apply_block.append("MAC conflict — no auto Visio write")
+    identity_mismatch = _c(row.get("source_identity_mismatch"))
+    if not identity_mismatch:
+        try:
+            from story_03 import source_identity_mismatch
+
+            identity_mismatch = source_identity_mismatch(row)
+            row["source_identity_mismatch"] = identity_mismatch
+        except ImportError:
+            identity_mismatch = ""
+    if identity_mismatch:
+        apply_block.append("DNAC/NCE/LLDP identity differs — no auto Visio write")
 
     story = _c(row.get("story_bucket") or row.get("bucket"))
     if _story_blocks_auto_fix(story):
         apply_block.append(f"story {story} — not in 04 apply set")
 
     align = _c(row.get("alignment_bucket"))
+    try:
+        from story_03 import is_lldp_job, is_pending_story
+    except ImportError:
+        is_lldp_job = lambda value: _c(value).startswith("Enable LLDP")  # noqa: E731
+        is_pending_story = lambda value: _c(value) == "Pending to modify in Visio"  # noqa: E731
+    enable_lldp = is_lldp_job(story)
     if align not in {"AUTO_EDIT_READY", "SWITCH_DIFF_REVIEW"}:
-        if _c(row.get("story_bucket")) != "Pending to modify in Visio":
+        if not is_pending_story(_c(row.get("story_bucket"))) and not enable_lldp:
             apply_block.append(f"alignment {align or 'REVIEW'} — not auto-edit ready")
 
     rec_ap = _c(row.get("recommend_visio_ap_name"))
@@ -349,12 +495,18 @@ def classify_visio_fix_row(row: dict, *, M: Any | None = None) -> None:
 
     ip_shape = row.get("visio_ip_shape_id") or row.get("ap_shape_id")
     pairing_blocks_auto = pairing_status in {"suspect", "typo_only"} and not format_target
+    page_review = "page_review" in _c(row.get("visio_ip_flags")).casefold()
+    if page_review:
+        ip_auto_ok = False
+        row["visio_fix_ip"] = ""
+        notes.append("02a page review withheld this IP — step 04 will not write it")
     can_auto_ip = (
         FIX_AP_IP in problems
         and ip_auto_ok
         and ip_shape
         and not pairing_blocks_auto
         and bool(row.get("visio_fix_ip"))
+        and not page_review
     )
     if FIX_AP_IP in problems and not can_auto_ip:
         if pairing_status == "suspect":
@@ -384,7 +536,28 @@ def classify_visio_fix_row(row: dict, *, M: Any | None = None) -> None:
                 if not b.startswith("alignment ")
                 and b != "story Review — not in 04 apply set"
             ]
-        if FIX_PATH_SEP in problems and detect_only:
+        if FIX_PATH_SEP in problems and (
+            detect_only or (not port_link_ok and not stem_name)
+        ):
+            auto_types.discard(FIX_PATH_SEP)
+            if not detect_only and not port_link_ok:
+                notes.append(
+                    "Visio port link weak — step 04 will not write the path "
+                    "separators; change the Visio name by hand"
+                )
+        if enable_lldp:
+            # Keep the Enable LLDP bucket. Write only a firm name or IP.
+            # A missing Visio IP stays blank for a person. A detect-only link
+            # stays a hand check.
+            if not visio_ip:
+                auto_types.discard(FIX_AP_IP)
+            if detect_only:
+                auto_types.clear()
+                notes.append(
+                    "Enable LLDP row uses a detect-only Visio link — "
+                    "step 04 will not write the name, IP, or port"
+                )
+            auto_types.discard(FIX_AP_PORT)
             auto_types.discard(FIX_PATH_SEP)
         ready = bool(auto_types) and not blocks_for_ready
 
@@ -413,15 +586,30 @@ def classify_visio_fix_row(row: dict, *, M: Any | None = None) -> None:
         )
 
 
-STORY_PENDING_VISIO = "Pending to modify in Visio"
-STORY_ALIGNED = "Aligned with Visio"
-STORY_REVIEW = "Review"
+STORY_PENDING_VISIO = "Modify Visio name, IP, or port"
+STORY_ALIGNED = "Leave Visio unchanged"
+STORY_REVIEW = "Review this AP"
+
+
+def _weak_path_sep_hand_fix(row: dict) -> bool:
+    """True when Visio path separators still differ and step 04 will not write them."""
+    types = {_c(t) for t in _c(row.get("visio_problem_types")).split(",") if _c(t)}
+    if FIX_PATH_SEP not in types:
+        return False
+    note = _c(row.get("visio_fix_note")).casefold()
+    return "will not write the path separators" in note
 
 
 def promote_visio_fix_story_buckets(pool: list[dict]) -> None:
-    """Story runs before fix typing — ap-only rows must not stay Aligned when visio_fix_ready."""
+    """Story runs before fix typing — remaining Visio text problems must not stay Aligned.
+
+    Ready rows become Pending so step 04 can write them. Weak-link path-separator
+    rows stay Pending with visio_fix_ready=no so a person can change the name.
+    """
     for row in pool or []:
-        if not _yes(row.get("visio_fix_ready")):
+        ready = _yes(row.get("visio_fix_ready"))
+        hand = _weak_path_sep_hand_fix(row)
+        if not ready and not hand:
             continue
         if not _c(row.get("visio_problem_types")):
             continue
@@ -435,7 +623,11 @@ def promote_visio_fix_story_buckets(pool: list[dict]) -> None:
         row["story_bucket"] = STORY_PENDING_VISIO
         row["bucket"] = STORY_PENDING_VISIO
         detail = _c(row.get("story_detail"))
-        note = "Visio text fix planned (see visio_problem_types)."
+        note = (
+            "Visio text still differs; change the name by hand."
+            if hand and not ready
+            else "Visio text fix planned (see visio_problem_types)."
+        )
         if note.casefold() not in detail.casefold():
             row["story_detail"] = f"{detail} {note}".strip() if detail else note
 
@@ -447,12 +639,46 @@ def apply_visio_fix_plan(result: dict) -> dict:
     for row in pool:
         classify_visio_fix_row(row, M=M)
     promote_visio_fix_story_buckets(pool)
-    from story_03 import _append_missing_icon_review
+    from story_03 import (
+        STORY_REVIEW_SAME_IP_VISIO_NAME,
+        _append_missing_icon_review,
+        apply_same_ip_visio_name_review,
+        apply_shared_visio_ip_tag,
+        apply_source_identity_review,
+    )
 
-    for row in pool:
+    visio_only = list(result.get("visio_only_worklist") or [])
+    apply_source_identity_review(pool)
+    apply_same_ip_visio_name_review(pool, visio_only)
+    apply_shared_visio_ip_tag(pool, visio_only)
+    for row in pool + visio_only:
+        if _c(row.get("source_identity_mismatch")):
+            row["visio_fix_ready"] = "no"
+        if _c(row.get("story_bucket") or row.get("bucket")) == STORY_REVIEW_SAME_IP_VISIO_NAME:
+            row["visio_fix_ready"] = "no"
         _append_missing_icon_review(row)
     ready = [r for r in pool if _yes(r.get("visio_fix_ready"))]
     result["visio_fix_ready_count"] = len(ready)
+    pending_ready = 0
+    ready_other: dict[str, int] = {}
+    pending_count = 0
+    pending_not_ready = 0
+    for row in pool:
+        bucket = _c(row.get("story_bucket") or row.get("bucket"))
+        if bucket == STORY_PENDING_VISIO:
+            pending_count += 1
+            if not _yes(row.get("visio_fix_ready")):
+                pending_not_ready += 1
+        if not _yes(row.get("visio_fix_ready")):
+            continue
+        if bucket == STORY_PENDING_VISIO:
+            pending_ready += 1
+        else:
+            ready_other[bucket or "Other"] = ready_other.get(bucket or "Other", 0) + 1
+    result["pending_count"] = pending_count
+    result["visio_fix_ready_pending"] = pending_ready
+    result["visio_fix_ready_other"] = ready_other
+    result["pending_not_ready_count"] = pending_not_ready
     by_type: dict[str, int] = {t: 0 for t in ALL_FIX_TYPES}
     for row in ready:
         for t in _c(row.get("visio_problem_types")).split(","):
@@ -481,8 +707,8 @@ def _header_row_for_03_sheet(ws) -> int:
         cells = next(ws.iter_rows(min_row=hr, max_row=hr, values_only=True), None)
         if not cells:
             continue
-        hdr = {_c(c) for c in cells if _c(c)}
-        if "dnac_ap_name" in hdr:
+        hdr = {canonical_header(_c(c)) for c in cells if _c(c)}
+        if header_has_catalog_name(hdr):
             return hr
     return 1
 
@@ -502,7 +728,7 @@ def load_03_fix_index(path: Path) -> dict[tuple[str, str, str, str], dict]:
         wb.close()
         return {}
     header_row = _header_row_for_03_sheet(ws)
-    hdr = [_c(c) for c in next(ws.iter_rows(min_row=header_row, max_row=header_row, values_only=True))]
+    hdr = [canonical_header(_c(c)) for c in next(ws.iter_rows(min_row=header_row, max_row=header_row, values_only=True))]
     idx = {h: i for i, h in enumerate(hdr) if h}
 
     def cell(row: tuple, name: str) -> str:
@@ -568,7 +794,7 @@ def load_03_result_rows(path: Path) -> list[dict]:
         wb.close()
         return []
     header_row = _header_row_for_03_sheet(ws)
-    hdr = [_c(c) for c in next(ws.iter_rows(min_row=header_row, max_row=header_row, values_only=True))]
+    hdr = [canonical_header(_c(c)) for c in next(ws.iter_rows(min_row=header_row, max_row=header_row, values_only=True))]
     flags = {"paired", "soft_hint", "soft_port_hint"}
     rows: list[dict] = []
     for raw in ws.iter_rows(min_row=header_row + 1, values_only=True):
@@ -767,10 +993,17 @@ def filter_buckets_by_03(
     kept = [r for r in apply_rows if gate_apply_row(r, fix_index, categories)]
     out["apply"] = kept
     blocked = [r for r in apply_rows if r not in kept]
-    skip = list(out.get("skip") or [])
+    skipped = list(out.get("skipped") or [])
+    skipped.extend(list(out.get("skip") or []))
     for row in blocked:
         copy = dict(row)
-        copy["skip_reason"] = copy.get("skip_reason") or "03 gate — visio_fix_ready or category mismatch"
-        skip.append(copy)
-    out["skip"] = skip
+        gate = "03 gate — visio_fix_ready or category mismatch"
+        prev = _c(copy.get("skip_reason"))
+        copy["skip_reason"] = f"{prev}; {gate}" if prev else gate
+        copy["will_edit_ap"] = False
+        copy["will_edit_port"] = False
+        copy["will_edit_ip"] = False
+        skipped.append(copy)
+    out["skipped"] = skipped
+    out["skip"] = []
     return out

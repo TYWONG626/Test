@@ -103,9 +103,35 @@ def _table_rows(path: Path) -> list[dict]:
     return csv_dicts(path)
 
 
+def _dnac_rows(path: Path) -> list[dict]:
+    """Read a DNAC Devices CSV, or the first sheet of a DNAC Excel export."""
+    suffix = path.suffix.casefold()
+    if suffix in {".xlsx", ".xlsm"}:
+        from openpyxl import load_workbook
+
+        wb = load_workbook(path, read_only=True, data_only=True)
+        try:
+            sheet = wb[wb.sheetnames[0]]
+            rows = sheet.iter_rows(values_only=True)
+            header = [clean(cell) for cell in next(rows, [])]
+            out = []
+            for row in rows:
+                if not row or all(cell is None or clean(cell) == "" for cell in row):
+                    continue
+                item = {}
+                for key, value in zip(header, row):
+                    if key:
+                        item[key] = value
+                out.append(item)
+            return out
+        finally:
+            wb.close()
+    return csv_dicts(path)
+
+
 def load_dnac(path: Path) -> list[dict]:
     out = []
-    for row in csv_dicts(path):
+    for row in _dnac_rows(path):
         name = clean(row.get("Device Name") or "")
         family = clean(row.get("Device Family") or "")
         if family and "AP" not in family.upper() and not looks_like_ap_name(name):
@@ -799,6 +825,81 @@ def annotate_review_links(rows: list[dict]) -> None:
                 continue
             row["same_name_group"] = group_label
             row["related_ap_names"] = related
+    humanize_review_tags(rows)
+
+
+def humanize_review_tags(rows: list[dict]) -> None:
+    """Write a verb-first source relationship when MAC or IP kept two rows apart."""
+    by_name: dict[str, list[dict]] = {}
+    for row in rows:
+        key = normalize_name(row.get("ap_name") or "")
+        if key:
+            by_name.setdefault(key, []).append(row)
+    for row in rows:
+        identity = clean(row.get("identity_class") or "")
+        if identity in {"", "ok"}:
+            continue
+        related = clean(row.get("related_ap_names") or "")
+        dnac_mac = normalize_mac(row.get("DNAC_mac") or "")
+        nce_mac = normalize_mac(row.get("NCE_mac") or "")
+        lldp_mac = normalize_mac(row.get("LLDP_mac") or "")
+        vendor = clean(row.get("ap_vendor") or "")
+        bits = []
+        siblings = by_name.get(normalize_name(row.get("ap_name") or ""), [])
+        other_lldp = [
+            other
+            for other in siblings
+            if other is not row and other.get("in_LLDP") == "yes"
+        ]
+        other_dnac = [
+            other
+            for other in siblings
+            if other is not row and other.get("in_DNAC") == "yes"
+        ]
+        other_nce = [
+            other
+            for other in siblings
+            if other is not row and other.get("in_NCE") == "yes"
+        ]
+        if row.get("in_DNAC") == "yes" and other_lldp:
+            other_mac = normalize_mac(other_lldp[0].get("mac") or other_lldp[0].get("LLDP_mac") or "")
+            if dnac_mac and other_mac and dnac_mac != other_mac:
+                bits.append(
+                    f"Check MAC. DNAC MAC {dnac_mac} differs from LLDP MAC {other_mac}. Kept as two APs."
+                )
+        if row.get("in_LLDP") == "yes" and other_dnac and vendor != "Huawei":
+            other_mac = normalize_mac(other_dnac[0].get("mac") or other_dnac[0].get("DNAC_mac") or "")
+            if lldp_mac and other_mac and lldp_mac != other_mac:
+                bits.append(
+                    f"Check MAC. LLDP MAC {lldp_mac} differs from DNAC MAC {other_mac}. Kept as two APs."
+                )
+        if row.get("in_NCE") == "yes" and other_lldp:
+            other_mac = normalize_mac(other_lldp[0].get("mac") or other_lldp[0].get("LLDP_mac") or "")
+            if nce_mac and other_mac and nce_mac != other_mac:
+                bits.append(
+                    f"Check MAC. NCE MAC {nce_mac} differs from LLDP MAC {other_mac}. Kept as two APs."
+                )
+        if row.get("in_LLDP") == "yes" and other_nce and vendor != "Cisco":
+            other_mac = normalize_mac(other_nce[0].get("mac") or other_nce[0].get("NCE_mac") or "")
+            if lldp_mac and other_mac and lldp_mac != other_mac:
+                bits.append(
+                    f"Check MAC. LLDP MAC {lldp_mac} differs from NCE MAC {other_mac}. Kept as two APs."
+                )
+        if not bits:
+            if identity == "split_out_name_ip_mac_conflict":
+                bits.append("Check the source records. Same name, and IP or MAC differs. Kept as two APs.")
+            elif identity == "same_source_name_conflict":
+                bits.append("Check the source records. The same source has this name twice, and IP or MAC differs.")
+            elif identity == "same_ip_related":
+                bits.append("Check the related AP. These rows share one IP and stay separate.")
+            elif identity == "same_name_related":
+                bits.append("Check the related AP. These rows share one name and stay separate.")
+            elif identity == "same_name_ap_needs_person":
+                bits.append("Check this AP. The name and IP match another row, and the neighbor is not trusted.")
+        if related:
+            bits.append(f"Related: {related}")
+        row["review_tag"] = " ".join(bits)
+        row["needs_person"] = "yes"
 
 
 def _header(ws, cols):
@@ -842,7 +943,8 @@ def write_book(path: Path, rows: list[dict], meta: dict) -> Path:
     )
     s["A7"].fill = FILL_NOTE
     items = [
-        ("Unique APs", len(rows)),
+        ("Catalog rows", len(rows)),
+        ("Unique APs", len({str(r.get("ap_name") or "").strip() for r in rows if str(r.get("ap_name") or "").strip()})),
         ("in DNAC", sum(1 for r in rows if r["in_DNAC"] == "yes")),
         ("in NCE", sum(1 for r in rows if r["in_NCE"] == "yes")),
         ("in LLDP", sum(1 for r in rows if r["in_LLDP"] == "yes")),
@@ -1038,6 +1140,12 @@ def main(argv=None) -> int:
         if path is None:
             print(f"Missing {label} input file")
             return 1
+    from source_files import source_upload_error
+
+    source_error = source_upload_error(Path(dnac_p), Path(nce_p), Path(lldp_p))
+    if source_error:
+        print(source_error)
+        return 1
     from source_manifest import build_source_manifest, write_source_manifest
 
     manifest = build_source_manifest(

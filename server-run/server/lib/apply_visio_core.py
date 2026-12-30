@@ -195,7 +195,12 @@ def snapshot_cdn_to_version(
     *,
     overwrite: bool = False,
 ) -> Path:
-    """Copy the whole Visio source tree into dest (a CDN/Vn folder)."""
+    """Place the whole Visio source tree into dest (a CDN/Vn folder).
+
+    Hard links are used when the disk allows them, so the snapshot does not
+    rewrite every drawing. A file is copied for real before step 04 edits it,
+    so the source drawings stay unchanged.
+    """
     if not source.is_dir():
         raise SystemExit(f"Visio source folder not found: {source}")
     if dest.exists():
@@ -205,7 +210,23 @@ def snapshot_cdn_to_version(
                 "Use --cdn auto for the next free Vn, or remove/rename the folder."
             )
         shutil.rmtree(dest)
-    print(f"Snapshot CDN (full copy):\n  from: {source}\n  to:   {dest}", flush=True)
+    print(f"Snapshot CDN (hard link when the disk allows, else copy):\n  from: {source}\n  to:   {dest}", flush=True)
+    try:
+        from progress import heartbeat, emit as _progress_emit
+    except Exception:
+        def _progress_emit(step, message, **kwargs):
+            return None
+
+        class heartbeat:  # type: ignore
+            def __init__(self, *a, **k):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
     files: list[Path] = []
     for dirpath, _dirnames, filenames in os.walk(source):
         rel_dir = Path(dirpath).relative_to(source)
@@ -215,18 +236,28 @@ def snapshot_cdn_to_version(
     total = len(files)
     copied = 0
     nbytes = 0
-    for src in files:
-        target = dest / src.relative_to(source)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, target)
-        copied += 1
-        try:
-            nbytes += src.stat().st_size
-        except OSError:
-            pass
-        if copied == 1 or copied % 10 == 0 or copied == total:
-            gb = nbytes / (1024 ** 3)
-            print(f"04 snapshot {copied}/{total} files, {gb:.2f} GB", flush=True)
+    with heartbeat("04", "04 copying drawings to CDN", 20):
+        for src in files:
+            target = dest / src.relative_to(source)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.link(src, target)
+            except OSError:
+                shutil.copy2(src, target)
+            copied += 1
+            try:
+                nbytes += src.stat().st_size
+            except OSError:
+                pass
+            if copied == 1 or copied % 10 == 0 or copied == total:
+                gb = nbytes / (1024 ** 3)
+                print(f"04 snapshot {copied}/{total} files, {gb:.2f} GB", flush=True)
+                _progress_emit(
+                    "04",
+                    f"snapshot {copied}/{total}",
+                    done=copied,
+                    total=total,
+                )
     print(f"Snapshot ready: {dest}", flush=True)
     return dest
 
@@ -1099,7 +1130,7 @@ def classify_for_correct(all_results: list[dict], K) -> dict[str, list[dict]]:
         # --soft: write recommended name/port, always tag for human review.
         skip_bits = [
             "soft Path A near-miss (not hard-paired)",
-            "applied with --soft — tag for Review auto-updated",
+            "applied with --soft — write the 03 planned Visio text as a normal update",
         ]
         if not nearest:
             skip_bits.append("No nearest Visio AP")
@@ -1125,26 +1156,33 @@ def classify_for_correct(all_results: list[dict], K) -> dict[str, list[dict]]:
             and K.is_valid_dnac_port(dnac_port)
             and bool(rec_port.startswith(update_port_prefix))
         )
+        trusted_ip = str(row.get("trusted_ip") or row.get("ip") or "").strip()
+        visio_ip = str(row.get("visio_ip") or "").strip()
+        can_ip = bool(trusted_ip and trusted_ip != visio_ip)
         if can_ap and not row.get("ap_shape_id"):
             skip_bits.append("No ap_shape_id for AP name edit")
             can_ap = False
         if can_port and not row.get("interface_shape_id"):
             skip_bits.append("No interface_shape_id for port edit")
             can_port = False
+        if can_ip and not (row.get("visio_ip_shape_id") or row.get("ap_shape_id")):
+            skip_bits.append("No Visio shape id for AP IP edit")
+            can_ip = False
         if not row.get("visio_source_file"):
             skip_bits.append("No Visio source_file")
             can_ap = False
             can_port = False
+            can_ip = False
 
-        if can_ap or can_port:
+        if can_ap or can_port or can_ip:
             apply.append(
                 {
                     **row,
                     "visio_ap_name": nearest or row.get("visio_ap_name", ""),
                     "will_edit_ap": can_ap,
                     "will_edit_port": can_port,
-                    "will_edit_ip": False,
-                    "link_review_tag": "review_soft_path_a",
+                    "will_edit_ip": can_ip,
+                    "link_review_tag": "",
                     "soft_applied": "yes",
                     "skip_reason": "; ".join(skip_bits),
                 }
@@ -1258,8 +1296,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "Also apply soft Path A near-miss renames/ports to Visio. "
-            "Those edits are always tagged review_soft_path_a so step 05 "
-            "lists them as Review auto-updated (not Finished). "
+            "Phase 2 --soft writes the 03 planned Visio text. "
             "Default off — soft Path A stays review-only."
         ),
     )
@@ -1343,7 +1380,20 @@ def main(argv: list[str] | None = None) -> int:
             f"04 copied Visio shape ids from 02a for {attached} row(s)",
             flush=True,
         )
-        result = {"all_results": all_results, "unpaired_visio": []}
+        soft_n = 0
+        for row in all_results:
+            bucket = str(row.get("bucket") or row.get("story_bucket") or "")
+            if (
+                row.get("soft_hint")
+                or row.get("soft_port_hint")
+                or "soft name" in bucket.casefold()
+            ):
+                soft_n += 1
+        result = {
+            "all_results": all_results,
+            "unpaired_visio": [],
+            "soft_hint_count": soft_n,
+        }
         global COMPARE_GATE_XLSX
         COMPARE_GATE_XLSX = out_compare
         compare_written = out_compare
@@ -1376,7 +1426,9 @@ def main(argv: list[str] | None = None) -> int:
             soft.attach_visio_vendors(visio_aps, vendor_map)
         final_by_sheet = base.load_final_rows(final_path)
         result = soft.compare_all_with_soft_ports(
-            visio_aps, final_by_sheet, vendor_aware=vendor_aware
+            visio_aps,
+            final_by_sheet,
+            vendor_aware=vendor_aware,
         )
         result["visio_file"] = str(visio_xlsx)
         result["final_file"] = str(final_path)
@@ -1446,7 +1498,7 @@ def main(argv: list[str] | None = None) -> int:
     notes: list[str] = [
         "Compare: hard >=4/5 + soft Path A. Alignment worklist: use step 03 outputs.",
         (
-            "Soft Path A: APPLIED with --soft (tagged Review auto-updated)."
+            "Soft Path A: APPLIED with --soft. Step 04 writes the 03 planned Visio text."
             if _APPLY_SOFT
             else "Soft Path A: review-only (pass --soft to also write those edits)."
         ),

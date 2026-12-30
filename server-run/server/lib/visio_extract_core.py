@@ -35,6 +35,7 @@ Real AP extract rules:
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import struct
 import sys
@@ -42,6 +43,7 @@ import threading
 import time
 import zipfile
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from io import BytesIO
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -479,6 +481,31 @@ def _extend_trailing_desc(name: str, source: str) -> str:
     return extended
 
 
+def _drop_combined_ap_labels(names: list[str]) -> list[str]:
+    """Keep the AP hostname. Drop a switch+port+AP label that repeats that hostname."""
+    cleaned: list[str] = []
+    for name in names:
+        if name and name not in cleaned:
+            cleaned.append(name)
+    keep: list[str] = []
+    for name in cleaned:
+        folded = name.casefold()
+        combined = False
+        for other in cleaned:
+            if other == name:
+                continue
+            other_folded = other.casefold()
+            if folded.endswith(other_folded) and len(name) > len(other) + 1:
+                combined = True
+                break
+            if other_folded in folded and (" " in name or PORT.search(name)):
+                combined = True
+                break
+        if not combined:
+            keep.append(name)
+    return keep or cleaned
+
+
 def full_ap_names(text: str) -> list[str]:
     """AP hostnames with spaces joined first so room parts are not chopped."""
     raw = _ap_extract_text(text) or (text or "")
@@ -497,6 +524,7 @@ def full_ap_names(text: str) -> list[str]:
                 continue
             if fixed not in found:
                 found.append(fixed)
+        found = _drop_combined_ap_labels(found)
         if found:
             return found
     whole = display_name(join_ap_spaces(strip_trailing_junk(raw)))
@@ -680,6 +708,7 @@ def candidate_names(text: str) -> list[str]:
                 continue
             if name not in found:
                 found.append(name)
+    found = _drop_combined_ap_labels(found)
     if found:
         return found
     if FLOOR_AP.match(raw) or LABEL_AP.match(raw):
@@ -5129,19 +5158,74 @@ def _ip_flag(ap: dict, flag: str) -> None:
 
 
 _PRINTED_LABEL_IP_FLAGS = frozenset(
-    {"ip_composite_same_label", "ip_composite_port_stack_sync"}
+    {"ip_composite_same_label", "ip_composite_port_stack_sync", "ip_printed_ap_text"}
 )
 
 
 def _printed_same_label_ip(ap: dict) -> bool:
-    """IP was read from one text box that holds the AP name, the port, and one address."""
+    """IP was read from one text box that holds the AP name and one address."""
     flags = set(ap.get("_visio_ip_flags_extra") or [])
     flags.update(
         part.strip()
         for part in str(ap.get("visio_ip_flags") or "").split(";")
         if part.strip()
     )
-    return bool(flags & _PRINTED_LABEL_IP_FLAGS)
+    if flags & _PRINTED_LABEL_IP_FLAGS or "ip_printed_ap_text" in flags:
+        return True
+    scripts = Path(__file__).resolve().parent.parent / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from common import printed_ap_text_ip
+
+    printed = printed_ap_text_ip(ap, text_key="text", name_key="ap_name")
+    current = str(ap.get("visio_ip") or "").strip()
+    return bool(printed and (not current or current == printed))
+
+
+def _keep_printed_ap_text_ips(rows: list[dict]) -> None:
+    """Keep one AP IP that is printed in the same text as the AP name.
+
+    This also covers a dotted-box port pair. Page review must not strip it.
+    A different IP already read from another shape stays as it is.
+    """
+    scripts = Path(__file__).resolve().parent.parent / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from common import printed_ap_text_ip
+
+    for ap in rows or []:
+        if ap.get("kind") != "ap":
+            continue
+        printed = printed_ap_text_ip(ap, text_key="text", name_key="ap_name")
+        if not printed:
+            continue
+        current = str(ap.get("visio_ip") or "").strip()
+        if current and current != printed:
+            continue
+        _commit_ap_visio_ip(
+            ap,
+            drawn=printed,
+            from_src="ap_text",
+            shape_id=str(ap.get("shape_id") or ap.get("visio_ip_shape_id") or ""),
+        )
+        ap["visio_ip_read"] = "exact"
+        _mark_printed_label_ip(ap, "ip_printed_ap_text")
+        flags = [
+            part.strip()
+            for part in str(ap.get("visio_ip_flags") or "").split(";")
+            if part.strip() and part.strip() != "page_review"
+        ]
+        extra = [
+            part
+            for part in (ap.get("_visio_ip_flags_extra") or [])
+            if part != "page_review"
+        ]
+        ap["_visio_ip_flags_extra"] = extra
+        if "ip_printed_ap_text" not in extra:
+            extra.append("ip_printed_ap_text")
+        ap["visio_ip_flags"] = ";".join(flags + [f for f in extra if f not in flags])
+        if str(ap.get("ip_pair_tier") or "") == PAGE_REVIEW_TIER:
+            ap["ip_pair_tier"] = "printed_ap_text"
 
 
 def _mark_printed_label_ip(ap: dict, flag: str) -> None:
@@ -10777,6 +10861,15 @@ def current_drawings(folder: Path) -> tuple[list[Path], list[str]]:
         vsd = [path for path in paths if path.suffix.casefold() == ".vsd"]
         if vsdx:
             chosen.extend(sorted(vsdx, key=lambda path: path.name.lower()))
+            if len(vsdx) > 1:
+                try:
+                    shown = directory.relative_to(folder)
+                except ValueError:
+                    shown = directory
+                notes.append(
+                    f"{shown}: more than one unmarked drawing ({len(vsdx)} files). "
+                    "Apply still writes the ready rows on the drawings that were read."
+                )
             if vsd:
                 notes.append(f"{directory.name}: skipped {len(vsd)} older .vsd copy file(s)")
             continue
@@ -10811,9 +10904,9 @@ def rows_from_pages(drawing: Path, pages: list[dict], reader: str, notes: list[s
                 continue
             tight = join_ap_spaces(raw_text)
             kind = describe(tight, shape.get("w") or 0, shape.get("h") or 0)
-            labels = [
-                n for n in full_ap_names(raw_text) if _is_valid_confirmed_ap_name(n)
-            ]
+            labels = _drop_combined_ap_labels(
+                [n for n in full_ap_names(raw_text) if _is_valid_confirmed_ap_name(n)]
+            )
             if not labels:
                 labels = [
                     display_name(n)
@@ -10914,7 +11007,12 @@ def rows_from_pages(drawing: Path, pages: list[dict], reader: str, notes: list[s
                     }
                 )
             PAGE_DEVICE_SYMBOLS[(str(drawing), page["name"])] = symbols
-            _stamp_ap_icon_layout(page_rows, page["shapes"], page.get("pictures") or [])
+            # A .vsd read keeps a shape only when it has text or is a line.
+            # A blank AP icon never appears, so "no icon" would be a false
+            # missing-icon review. Leave ap_icon blank on .vsd. A .vsdx read
+            # does see pictures, and a real miss stays ap_icon no.
+            if reader != "vsd":
+                _stamp_ap_icon_layout(page_rows, page["shapes"], page.get("pictures") or [])
             _assign_ip_under_ap(
                 page_rows,
                 include_high_potential=True,
@@ -11195,30 +11293,132 @@ def file_counts(rows: list[dict], seen: list[dict]) -> list[dict]:
     return files
 
 
+def _visio_02a_worker_count(drawing_count: int) -> int:
+    """How many drawings to read at once. Same answers; wall clock only.
+
+    Set VISIO_02A_WORKERS=1 to force the old one-file-at-a-time read.
+    """
+    if drawing_count <= 1:
+        return 1
+    raw = (os.environ.get("VISIO_02A_WORKERS") or "").strip()
+    if raw.isdigit():
+        return max(1, min(int(raw), drawing_count))
+    cpu = os.cpu_count() or 4
+    return max(1, min(drawing_count, max(2, min(8, cpu))))
+
+
+def _read_one_drawing_job(path_str: str) -> dict:
+    """Process worker: parse one Visio file. Parent merges in file order."""
+    drawing = Path(path_str)
+    local_notes: list[str] = []
+    PAGE_ENCLOSURE_BOXES.clear()
+    PAGE_DEVICE_SYMBOLS.clear()
+    reader = drawing.suffix.casefold().lstrip(".")
+    try:
+        pages, reader = read_drawing(drawing)
+        rows = rows_from_pages(drawing, pages, reader, local_notes)
+        return {
+            "ok": True,
+            "path": path_str,
+            "reader": reader,
+            "rows": rows,
+            "notes": local_notes,
+            "enc": dict(PAGE_ENCLOSURE_BOXES),
+            "sym": dict(PAGE_DEVICE_SYMBOLS),
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "path": path_str,
+            "reader": reader,
+            "rows": [],
+            "notes": [f"{drawing}: {exc}"],
+            "enc": {},
+            "sym": {},
+        }
+
+
 def collect(folder: Path) -> tuple[list[dict], list[dict], list[str]]:
     PAGE_ENCLOSURE_BOXES.clear()
     PAGE_DEVICE_SYMBOLS.clear()
     drawings, notes = current_drawings(folder)
-    rows = []
-    seen = []
-    failed = set()
+    rows: list[dict] = []
+    seen: list[dict] = []
+    failed: set[str] = set()
     total = len(drawings)
     try:
-        from progress import emit as _progress_emit
+        from progress import emit as _progress_emit, heartbeat
     except Exception:
         def _progress_emit(step, message, **kwargs):
             return None
-    for index, drawing in enumerate(drawings, 1):
-        print(f"Reading {index}/{total}: {drawing.name}", flush=True)
-        _progress_emit("02a", f"reading {drawing.name}", done=index, total=total)
-        reader = drawing.suffix.casefold().lstrip(".")
-        try:
-            pages, reader = read_drawing(drawing)
-            rows.extend(rows_from_pages(drawing, pages, reader, notes))
-        except Exception as exc:
-            notes.append(f"{drawing}: {exc}")
+
+        class heartbeat:  # type: ignore
+            def __init__(self, *a, **k):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+    workers = _visio_02a_worker_count(total)
+    print(
+        f"02a reading {total} drawing(s) with {workers} worker(s) "
+        f"(set VISIO_02A_WORKERS=1 for one-at-a-time)",
+        flush=True,
+    )
+    _progress_emit("02a", f"reading drawings ({workers} workers)", done=0, total=total)
+
+    payloads: list[dict | None] = [None] * total
+    if workers == 1:
+        for index, drawing in enumerate(drawings):
+            print(f"Reading {index + 1}/{total}: {drawing.name}", flush=True)
+            _progress_emit("02a", f"reading {drawing.name}", done=index + 1, total=total)
+            payloads[index] = _read_one_drawing_job(str(drawing))
+    else:
+        done_n = 0
+        with heartbeat("02a", "02a reading Visio drawings", 15):
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                future_map = {
+                    pool.submit(_read_one_drawing_job, str(drawing)): index
+                    for index, drawing in enumerate(drawings)
+                }
+                for fut in as_completed(future_map):
+                    index = future_map[fut]
+                    payloads[index] = fut.result()
+                    done_n += 1
+                    name = Path(payloads[index]["path"]).name
+                    print(f"Reading {done_n}/{total}: {name}", flush=True)
+                    _progress_emit("02a", f"reading {name}", done=done_n, total=total)
+
+    for index, drawing in enumerate(drawings):
+        payload = payloads[index] or {
+            "ok": False,
+            "path": str(drawing),
+            "reader": drawing.suffix.casefold().lstrip("."),
+            "rows": [],
+            "notes": [f"{drawing}: worker returned nothing"],
+            "enc": {},
+            "sym": {},
+        }
+        notes.extend(payload.get("notes") or [])
+        rows.extend(payload.get("rows") or [])
+        for key, boxes in (payload.get("enc") or {}).items():
+            PAGE_ENCLOSURE_BOXES[key] = boxes
+        for key, symbols in (payload.get("sym") or {}).items():
+            PAGE_DEVICE_SYMBOLS[key] = symbols
+        if not payload.get("ok"):
             failed.add(str(drawing))
-        seen.append({"source_file": str(drawing), "reader": reader})
+        seen.append(
+            {
+                "source_file": str(drawing),
+                "reader": payload.get("reader")
+                or drawing.suffix.casefold().lstrip("."),
+            }
+        )
+
+    print("02a dedupe and file counts", flush=True)
     rows = dedupe(rows)
     mark_repeats(rows)
     files = file_counts(rows, seen)
@@ -11372,6 +11572,8 @@ def _park_unknown_layout_pages(rows: list[dict]) -> int:
         if len(thin) < len(voted) * PAGE_REVIEW_THIN_RATIO:
             continue
         for ap in thin:
+            if _printed_same_label_ip(ap):
+                continue
             _strip_ap_visio_ip(ap, audit="page_review_unknown_layout", force=True)
             ap["ip_pair_tier"] = PAGE_REVIEW_TIER
             _ip_flag(ap, "page_review")
@@ -11614,8 +11816,11 @@ def write_workbook(
     _second_pass_column_ips(ordered)
     _ip_pass("readiness score again", len(ap_only))
     _rescore_ap_readiness_after_ip(ordered)
+    _ip_pass("IP printed in the AP text", len(ap_only))
+    _keep_printed_ap_text_ips(ordered)
     _ip_pass("unknown-layout page review", len(ap_only))
     _park_unknown_layout_pages(ordered)
+    _keep_printed_ap_text_ips(ordered)
     stamp_visio_ip_flags(ordered)
 
     from visio_tripod_audit import (

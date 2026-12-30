@@ -27,11 +27,11 @@ cd <folder-where-you-unzipped>
 | **01** | DNAC CSV + NCE (Excel or CSV) + LLDP Excel | `Results/01_AP_Source_Catalog.xlsx` | One AP catalog from controllers and wire view |
 | **02a** | `drawings/` (`.vsdx`) | `Results/02a_Visio_Inventory.xlsx` | AP names, ports, same-page IPs, icon pairing. A name plus an icon stays on Links even with a blank IP. The IP vote is the same on every site. A crowded page whose subnets are mixed in the same columns uses a stricter bar. A text box with the AP name, the port, and exactly one IP keeps that address |
 | **02b** | Same drawings | `Results/02b_Visio_AP_Vendor.xlsx` | Cisco vs Huawei hint from legend |
-| **03** | 01 + 02a + 02b | `Results/03_Catalog_vs_Visio_Compare.xlsx` | Pair catalog vs Visio. Loads a no-port, no-IP Visio row when `ap_icon` is yes. **bucket** adds the missing-icon review on any action when `ap_icon` is no |
+| **03** | 01 + 02a + 02b | `Results/03_Catalog_vs_Visio_Compare.xlsx` and `Results/03b_AP_Record.xlsx` | Pair catalog vs Visio. Loads a no-port, no-IP Visio row when `ap_icon` is yes. **bucket** adds the missing-icon review on any action when `ap_icon` is no. 03b is the short AP record: name, IP, switch, port, MAC, status, vendors, Visio file, and Visio page. Split-out catalog rows stay out of 03b |
 | **04** | 03 workbook + drawings | `work/CDN/Vn/` + `04_Visio_Update_Actions.xlsx` | Reads the 03 workbook (does not pair again). Copies drawings, then changes **text** where **03** and your flags allow |
 | **05** | 03 + 02a inventory + 04 edit log | Follow-up workbook under `Results/` | Finished vs still needs a person. Does not read the drawings again when 02a is on disk |
 
-**Rule of thumb:** **03** decides the story and whether a row is safe to edit (`visio_fix_ready`). **04** only applies categories you pass on the command line (`--all`, `--ap-name`, …). Legacy optional step **`05_spacing`** (`05_detect_spacing_problem.py`) is skipped when you use **`--skip-spacing`** (recommended).
+**Rule of thumb:** **03** decides the story and whether a row is safe to edit (`step_04_may_write`). **04** only applies categories you pass on the command line (`--all`, `--ap-name`, …). Legacy optional step **`05_spacing`** (`05_detect_spacing_problem.py`) is skipped when you use **`--skip-spacing`** (recommended).
 
 ---
 
@@ -56,7 +56,7 @@ Other steps use the Python standard library only.
 
 ### Data and files
 
-- **Visio drawings** as **`.vsdx`** (preferred for 02a/04).
+- **Visio drawings** as **`.vsdx`** (preferred for 02a/04). Make the Visio zip neat before upload. Keep one current drawing in each site folder. Mark or remove `old`, `copy`, `version 1`, and other older files. Keep the site folder names tidy.
 - Before step **04**, **close** `Results/03_Catalog_vs_Visio_Compare.xlsx` if it is open in Excel (otherwise compare may save under a timestamp name and apply can drop to zero rows).
 
 ### Step 04 safety (by design)
@@ -72,7 +72,7 @@ Other steps use the Python standard library only.
 |--------|----------------|-------------|---------|
 | **DNAC** | Wireless / device inventory | **CSV** (e.g. `Devices-MM-DD-YYYY.csv`) | **01** |
 | **NCE** | AP device export | **CSV** (e.g. `*_deviceinfo.csv`) or prepared **Excel** | **01** (after merge, see below) |
-| **LLDP collector** | Job output | **JSON** (e.g. `lldp-job-217.json`) | Prep → Excel → **01** |
+| **LLDP collector** | Job output | **JSON** whose name contains `lldp` or `job` | Prep → Excel → **01** |
 | **Visio** | Site LAN diagrams | **`.vsdx`** per site | **02a**, **02b**, **04** |
 
 For Huawei paths that rely on switch/port from LLDP, step **01** should use the **merged** NCE workbook (`NCE_AP_with_LLDP-*.xlsx`), not only raw NCE CSV, unless your site process says otherwise.
@@ -85,11 +85,13 @@ For Huawei paths that rely on switch/port from LLDP, step **01** should use the 
 
 Step **01** picks the **newest** `YYYY-MM-DD` folder under `data/by_date/`, and for each source may walk to older days if a file is missing.
 
+The folder date and the file names below are one example. Use the date and file names from your own export.
+
 ```text
-data/by_date/2026-11-19/
-  DNAC/Devices-11-19-2026.csv
-  NCE/NCE_AP_with_LLDP-11-19-2026.xlsx
-  LLDP/LLDP_job_217-11-19-2026.xlsx
+data/by_date/<YYYY-MM-DD>/
+  DNAC/<dnac-file>
+  NCE/<nce-file>
+  LLDP/<lldp-excel>
 ```
 
 Expected patterns inside each subfolder:
@@ -118,7 +120,7 @@ Run these **after** you have DNAC/NCE exports and the LLDP **JSON**. Switch host
 
 ```powershell
 cd data\LLDP
-python LLDP_JSON_to_Excel.py --json lldp-job-217.json --out LLDP_job_217-11-19-2026.xlsx
+python LLDP_JSON_to_Excel.py --json <lldp-json> --out <lldp-excel>
 ```
 
 - Interactive mode: `python LLDP_JSON_to_Excel.py` (prompts for JSON name).
@@ -129,7 +131,7 @@ python LLDP_JSON_to_Excel.py --json lldp-job-217.json --out LLDP_job_217-11-19-2
 
 ```powershell
 cd data\NCE
-python merge_nce_ap_with_lldp.py --nce 2026_11_19_11_22_17deviceinfo.csv --lldp ..\LLDP\LLDP_job_217-11-19-2026.xlsx --out NCE_AP_with_LLDP-11-19-2026.xlsx
+python merge_nce_ap_with_lldp.py --nce <nce-export> --lldp ..\LLDP\<lldp-excel> --out <nce-with-lldp-excel>
 ```
 
 NCE input can be **CSV** or **xlsx**. Output is the workbook step **01** expects for LLDP-enriched switch/port columns.
@@ -177,7 +179,7 @@ python scripts/01_build_ap_source_catalog.py --dnac path\Devices.csv --nce path\
 | **Mixed-age DNAC/NCE/LLDP** | add `--allow-mixed-exports` |
 | **Every Visio date folder** under `drawings/` | add `--all-visio-bundles` |
 | **One drawing only** | add `--file YourSite.vsdx` (step **04**) |
-| **One or more sites only** | add `--SSP` or `--site SSP --site LGM` (step **04** / full pipeline) |
+| **One or more sites only** | add `--site <site-folder>` (step **04** / full pipeline). Repeat `--site` for more than one folder |
 | **All sites except some** | add `--no-SSP` or `--exclude "CSW (Cheung Sha Wan office)"` (repeatable) |
 | **All sites** (default) | omit site flags, or add `--all-sites` |
 | **Re-run from compare** after new catalog | `python run_full_pipeline.py --from 03 --skip-spacing --all` |
@@ -211,19 +213,21 @@ Open **`03_Catalog_vs_Visio_Compare.xlsx`**, sheet **All APs**.
 
 | Field | Meaning |
 |-------|---------|
-| **`bucket`** | What to do first (migration, dead AP, check Visio tag, **Active AP, add in Visio**, aligned, …) — there is no separate **New AP** tab; add-on-Visio work uses **Active add Visio** |
+| **`work_group`** | Big bucket first: Leave Visio unchanged, Modify Visio, Check LLDP, Update the drawing, Review migration, Review source records |
+| **`bucket`** | Verb-first job inside that big bucket |
 | **`alignment_bucket`** | Technical classifier (auto-edit, LLDP, …); step **05** still uses this |
-| **`visio_fix_ready`** | `yes` = row **may** be edited in **04** if you pass matching CLI flags |
-| `visio_problem_types` | Comma list: `ap_name`, `ap_ip`, `ap_port`, `path_separators` |
+| **`step_04_may_write`** | `yes` = row **may** be edited in **04** if you pass matching CLI flags |
+| `visio_text_differs` | Comma list: `ap_name`, `ap_ip`, `ap_port`, `path_separators` |
+| `catalog_ap_name` / `catalog_port` | Catalog name and neighbor port from DNAC, NCE, or LLDP |
 | `visio_fix_*` | Target values catalog expects on Visio |
 
-**Do not mix up `bucket` and `visio_fix_ready`.** Example: a row can show name mismatch and `visio_fix_ready=yes` for `ap_name`, but **`bucket`** still says unreachable / check tag because DNAC reachability story wins — fix the tag or reachability before trusting a name edit.
+**Do not mix up `bucket` and `step_04_may_write`.** Example: a row can show name mismatch and `step_04_may_write=yes` for `ap_name`, but **`bucket`** still says unreachable / check tag because DNAC reachability story wins — fix the tag or reachability before trusting a name edit. A filled `visio_text_differs` with `step_04_may_write=no` stays for a person.
 
 Useful sheets: **Summary** (bucket counts + **Controller export collection day**), **Visio fix ready**, **Active add Visio**, **Migration** / **Potential mig** / **Review shared IP mig** tabs (filtered by `bucket`). Row **1** = group banner, row **2** = column headers, row **3+** = data.
 
 **Summary export days:** **Green** = DNAC/NCE/LLDP from the same collection day; **red** = different days; **amber** = dates unknown (re-run **01**).
 
-**Migration vs potential (step 03):** Requires **one up / one down** per pair (except **Migration (both sources offline)**). **Firm** `Migration (old/new AP)` only when migration name identity matches **and** row IPs overlap. **Potential** covers same name with **different** exported IPs, shared-IP twins with strong room text or **DC-R2509 vs IDF-R3**-style closet labels, etc. Migration-only name rule: `Gym_Rm_1` = `Gym_Rm1` (does **not** change Visio pairing). Details: [docs/Visio_document.md](docs/Visio_document.md) §5.4. Logic rollback file: `lib/story_03_backup_20261126_144538.py`.
+**Migration vs potential (step 03):** Requires **one up / one down** per pair (except **Migration (both sources offline)**). **Firm** `Migration (old/new AP)` only when migration name identity matches **and** row IPs overlap. **Potential** covers same name with **different** exported IPs, shared-IP twins with strong room text or **DC-R2509 vs IDF-R3**-style closet labels, etc. Migration-only name rule: `Gym_Rm_1` = `Gym_Rm1` (does **not** change Visio pairing). How to run the server, the client, and the API: [docs/Visio_document.md](docs/Visio_document.md). Logic rollback file: `lib/story_03_backup_20261126_144538.py`.
 
 | Column | Meaning |
 |--------|---------|
@@ -233,13 +237,21 @@ Useful sheets: **Summary** (bucket counts + **Controller export collection day**
 | **`migration_with`** | Twin AP name for swap rows |
 | **`migration_confidence`** | `firm` or `potential` on migration buckets |
 
+If DNAC, NCE, and LLDP on the same catalog row disagree on MAC, IP, or AP name, **bucket** is `Review [DNAC/NCE/LLDP identity differs]`. Case and separator differences, such as `Rm` / `rm` or `_` / `/`, stay accepted. Those Review rows keep `step_04_may_write=no`. Step **04** and step **05** do not modify them.
+
+A shared IP alone does not join a catalog AP to a Visio shape. If the names are 4 of 5 close and the IP already matches, **03** can mark a name edit. A same-IP name near-miss stays `Review [soft name pair]` in step **03** so a person can review it after phase 1. If the names are too different to pair, and that catalog IP is already on a Visio-only shape, **bucket** is `Review [same IP — Visio name differs]`. The matching Visio or catalog name is in `same_ip_visio_name`. If two Visio shapes show the same IP, **03** writes the other AP name in `same_ip_visio_name`. Step **04** and step **05** do not add a second AP and do not rename that shape from the IP. ST1 and SWS stay the only site alias. This is the old migration site name. Some people still use the other site name. An Enable LLDP row can still get a firm IP write. The row stays on Needs a person for the missing uplink. If the AP is not on Visio, do not add it until the port is known. Why names any leftover Visio name, IP, or port.
+
+Step **04** writes the ready name, IP, and port text on a full drawing apply. Step **05** then compares the catalog with the Visio text after that write. **05** finishing does not prove that a messy folder or a new drawing method was read correctly. Company Wi-Fi or firewall access, and the live 24-hour keep wait, are still outside the completed checks. A server started from an older folder, such as `23_12__0145`, will not run this local code.
+
+**03 Pending**, **03 step_04_may_write**, **04 Modified**, and **05 Visio updated** are different counts. The 03 Summary prints Pending, ready, ready rows whose bucket is not Pending, and Pending rows that step 04 will not write. A Pending path-separator row on a weak Visio port link stays Pending with `step_04_may_write=no`. Step 05 asks a person to change that Visio name by hand. A `Review [soft name pair]` row needs the same AP IP and a name near-miss. Step **03** marks it `step_04_may_write=yes` with the recommended Visio text, and the row stays Review so a person can check it after phase 1. Phase 2 writes that row as a normal Visio update only when `soft` is true. Phase 2 `soft=false` leaves it for a person. Step 04 **All APs** includes the rows the 03 gate blocked.
+
 **03 is the authority for 04.** Close the **03** workbook before running **04**.
 
 ---
 
 ## Step 04 — allowed modifications
 
-Only rows with **`visio_fix_ready=yes`** and a matching **`visio_problem_types`** token are candidates. Story and alignment rules may still block a row (see `visio_fix_note`).
+Only rows with **`step_04_may_write=yes`** and a matching **`visio_text_differs`** token are candidates. Story and alignment rules may still block a row (see `visio_fix_note`).
 
 | CLI flag | What changes on the drawing |
 |----------|------------------------------|
@@ -248,7 +260,7 @@ Only rows with **`visio_fix_ready=yes`** and a matching **`visio_problem_types`*
 | `--ap-port` | Interface / port label text |
 | `--path-separators` | `_` vs `/` in the path only (same normalized name) |
 | `--all` | All four above |
-| `--soft` | Also apply soft near-miss pairs (05 will still flag Review, not “Finished”) |
+| `--soft` | Also apply soft near-miss pairs. A pair needs the same AP IP and a name near-miss. Phase 2 `soft=true` writes the 03 planned Visio text as a normal update. Phase 2 `soft=false` leaves those rows for a person. |
 | `--no-apply` | `04_Visio_Update_Actions.xlsx` + log only; no `.vsdx` edits |
 | `--with-standardize` | Broader path separator pass (slower; still needs a category flag or `--all`) |
 | `--file Drawing.vsdx` | Limit to one drawing (substring match) |
@@ -266,8 +278,8 @@ Direct script example:
 
 ```powershell
 python scripts/04_update_visio_drawings.py --results-dir Results --cdn auto --visio-folder drawings --all
-python scripts/04_update_visio_drawings.py --results-dir Results --cdn auto --visio-folder drawings --all --SSP
-python run_full_pipeline.py --only 04 --skip-spacing --all --SSP
+python scripts/04_update_visio_drawings.py --results-dir Results --cdn auto --visio-folder drawings --all --site <site-folder>
+python run_full_pipeline.py --only 04 --skip-spacing --all --site <site-folder>
 python scripts/04_update_visio_drawings.py --results-dir Results --cdn auto --visio-folder drawings --all --no-apply
 ```
 
@@ -338,7 +350,7 @@ python scripts/04_update_visio_drawings.py --results-dir Results --cdn auto --vi
 |------|---------|
 | `--all-visio-bundles` | Scan every dated folder under `--drawings` |
 | `--soft` / `--soft-inventory` | 02a: keep 3/4 readiness rows on Links (already the default export) |
-| `--soft` / `--trust-soft-port-links` | 03: trust **Soft port links** as certified ports |
+| `--soft` / `--trust-soft-port-links` | 03: trust **Soft port links** as certified ports. Same-IP name near-misses still appear as `Review [soft name pair]` |
 
 ### Step 04 / 05
 
@@ -375,13 +387,15 @@ python scripts/03_compare_catalog_to_visio.py --results-dir Results --trust-soft
 python scripts/05_visio_followup_report.py --results-dir Results --use-03-alignment --visio-drawings drawings
 ```
 
+Step 05 compares the catalog with the Visio text after step 04. The workbook uses the same kind of finding as step 03. **Already matched** is Aligned with Visio. **Visio updated** is a pending or soft-name write that stayed, and the Visio before and after text differ. **Needs a person** is Enable LLDP and the other 03 buckets. Each AP is on one sheet. Differing DNAC, NCE, and LLDP export days are a note on a good row. The last columns on each sheet are the catalog AP name, IP, interface port, vendor, and connected switch. Those values come from DNAC, LLDP, or NCE, and a blank cell means that source has no value.
+
 Optional: set `ACCURACY_STRICT=1` before **05** to keep more rows in **Needs a person** (see script header).
 
 ---
 
-## Technical reading (buckets, migration, flowcharts)
+## Operator guide
 
-Reviewer guide with white-background flowcharts: [docs/Visio_document.md](docs/Visio_document.md). Regenerate PNGs after chart edits (needs network for Kroki):
+Setup, inputs, outputs, and the API: [docs/Visio_document.md](docs/Visio_document.md). Regenerate the four diagram PNGs after chart edits (needs network for Kroki):
 
 ```powershell
 cd <folder-where-you-unzipped>
@@ -394,21 +408,21 @@ PNGs are written next to each `.mmd` under `docs/logic_charts/`. Doc folder inde
 
 ## HTTP API (optional)
 
-The server holds the pipeline. A client PC holds the Visio files, the DNAC export, the NCE export, and the LLDP file (Excel or JSON), plus one or two Python scripts: `prepare` (raw JSON and NCE glue) and `call_api.py` (upload and download). Anyone who can open the server address in a browser can use the same calls at `http://<server-ip>:8000/docs`. The browser cannot convert LLDP JSON. That conversion stays on the client.
+The server holds the pipeline. A client PC holds the Visio files, the DNAC export, the NCE export, and the LLDP file (Excel or JSON), plus one or two Python scripts: `prepare` (raw JSON and NCE glue) and `call_api.py` (upload and download). Anyone on the same network can open the same calls at `http://<server-pc-name>:8000/route/docs`. `<server-pc-name>` is the Windows name of the computer that started the server. The browser cannot convert LLDP JSON. That conversion stays on the client.
 
 The run is **two phases**: upload, review the 03 Excel, then choose what to edit in Visio. There is no one-shot call. Steps 04 and 05 run only after that review.
 
 ### Two-phase workflow
 
 ```
-Phase 1  POST /run-to-compare   upload 4 inputs → 01→02a→02b→03 → download Excel to review
+Phase 1  POST /route/run-to-compare   upload 4 inputs → 01→02a→02b→03 → download Excel to review
         (caller reviews 03_Catalog_vs_Visio_Compare.xlsx, decides what to fix)
-Phase 2  POST /apply-edits      send the compare job_id + choices → 04→05 → download edited Visio + 05 report
+Phase 2  POST /route/apply-edits      send the compare job_id + choices → 04→05 → download edited Visio + 05 report
 ```
 
 ### Setup
 
-From this `Server` folder, in CMD. There is no `.env` file. Set the key in the same window that starts the server, and leave that window open.
+From this `server` folder, in CMD. There is no `.env` file. Set the key in the same window that starts the server, and leave that window open.
 
 ```bat
 pip install -r requirements.txt
@@ -417,44 +431,50 @@ set API_KEY=paste-the-string-here
 python -m uvicorn api.main:app --host 0.0.0.0 --port 8000
 ```
 
-Open `http://<server-ip>:8000/docs` for the interactive page. Click **Authorize** and paste the key. The header name is `X-API-Key`.
+On the computer running the server, open `http://127.0.0.1:8000/route/docs`. Other PCs open `http://<server-pc-name>:8000/route/docs`. Replace `<server-pc-name>` with the name printed on the `Other PCs` line. Click **Authorize** and paste the key. The header name is `X-API-Key`. The other PC must be on the same network. If it cannot open the page, allow port 8000 in Windows Firewall. Download a finished zip before you restart. A restart clears every `job_id`. Start only one Apply for the same compare job.
 
 On each start form, `keep_for` is a whole number and `keep_unit` is `days` or `hours`. Leave `keep_for` blank to keep the server files until you delete the job. Do not send a day count and an hour count for the same job. `0` means keep. The clock starts when the job finishes. An apply job writes that same deadline onto the compare job, because they share one folder.
 
-`GET /jobs/{id}` field `progress` is the last log line. `GET /jobs/{id}/log` returns the last 80 lines. `tail=0` returns the full log. Click Execute again to see newer lines.
+`GET /route/jobs/{id}` field `progress` is the last log line. `GET /route/jobs/{id}/log` returns the last 80 lines. `tail=0` returns the full log. Click Execute again to see newer lines.
 
-From the `Client` folder next to this `Server` folder. Put your four files in `Client\inputs` first. Pass the same key you set above.
+From the `client` folder next to this `server` folder. Put your four files in `client\inputs` first. Pass the same key you set above.
 
 ```bat
-python call_api.py --address http://127.0.0.1:8000 --key YOUR_KEY --prepare-only
-python call_api.py --address http://127.0.0.1:8000 --key YOUR_KEY --phase compare --keep-hours 8
-python call_api.py --address http://127.0.0.1:8000 --key YOUR_KEY --phase apply --compare-job <id> --categories all --no-cleanup
+python call_api.py --address http://127.0.0.1:8000/route --key YOUR_KEY --prepare-only
+python call_api.py --address http://127.0.0.1:8000/route --key YOUR_KEY --phase compare --keep-hours 8
+python call_api.py --address http://127.0.0.1:8000/route --key YOUR_KEY --phase apply --compare-job <id> --categories all --no-cleanup
 ```
 
 `--keep-days 2` is the same idea in days. Do not pass both. Without `--no-cleanup`, the client deletes the job after the zip downloads, so the keep clock never gets to run.
 
 ### Phase 1 — run to compare
 
+`localhost` works on the computer that is running the server. From another PC, use `http://<server-pc-name>:8000`. Replace `YOUR_KEY` and the file names with your own files.
+
 ```powershell
-curl -X POST http://localhost:8000/run-to-compare `
+curl -X POST http://localhost:8000/route/run-to-compare `
   -H "X-API-Key: YOUR_KEY" `
-  -F "visio=@Visio.zip" -F "dnac=@dnac.csv" -F "nce=@nce.xlsx" -F "lldp=@lldp.xlsx" `
+  -F "visio=@visio.zip" -F "dnac=@<dnac-file>" -F "nce=@<nce-file>" -F "lldp=@<lldp-excel>" `
   -F "soft=true" -F "allow_mixed=true"
 ```
 
-Returns `202` with a `job_id`. Poll `GET /jobs/{id}` until `done`, then `GET /jobs/{id}/download` → `compare.zip` containing `01_AP_Source_Catalog.xlsx`, `02a_Visio_Inventory.xlsx`, `02b_Visio_AP_Vendor.xlsx`, `03_Catalog_vs_Visio_Compare.xlsx`.
+Returns `202` with a `job_id`. Poll `GET /route/jobs/{id}` until `done`, then `GET /route/jobs/{id}/download`. The zip is named `pipeline_results_<job_id>.zip` and contains `01_AP_Source_Catalog.xlsx`, `02a_Visio_Inventory.xlsx`, `02b_Visio_AP_Vendor.xlsx`, `03_Catalog_vs_Visio_Compare.xlsx`, `03b_AP_Record.xlsx`, and `source_manifest.json`.
 
 ### Review
 
 Open `03_Catalog_vs_Visio_Compare.xlsx`. The columns to look at:
-- `visio_fix_ready` — `yes` means step 04 will edit this row.
-- `visio_problem_types` — which fix types apply (`ap_name`, `ap_ip`, `ap_port`, `path_separators`).
+- `step_04_may_write` — `yes` means step 04 may edit this row for the categories you select, and only when the Visio port link is strong enough. A `Review [soft name pair]` row can also be `yes`: the AP IP matches, the name is a near-miss, and phase 1 plans the recommended Visio name, IP, or port. Phase 2 writes that text as a normal update only when `soft` is true.
+- `visio_text_differs` — which fix types apply (`ap_name`, `ap_ip`, `ap_port`, `path_separators`).
+- `catalog_ap_name` / `catalog_port` — catalog name and neighbor port from DNAC, NCE, or LLDP.
+- `visio_ip_printed` — the AP IP printed in that Visio AP text, even if a later safety rule still withholds `visio_ip`.
 - `bucket` / `story_bucket` — the alignment story.
 
 ### Phase 2 — apply edits with your choices
 
+From another PC, replace `localhost` with `<server-pc-name>`.
+
 ```powershell
-curl -X POST http://localhost:8000/apply-edits `
+curl -X POST http://localhost:8000/route/apply-edits `
   -H "X-API-Key: YOUR_KEY" `
   -F "compare_job_id=<id-from-phase-1>" `
   -F "categories=ap_name,ap_port" `
@@ -471,8 +491,8 @@ curl -X POST http://localhost:8000/apply-edits `
 | `ap_name,ap_port` | combine any of the above, comma-separated |
 
 Site filters (repeatable):
-- `site=SSP` — limit edits to SSP.
-- `exclude=LGM` — skip LGM, edit every other site.
+- `site=<site-folder>` — limit edits to that site folder. Repeat the field for more than one site.
+- `exclude=<site-folder>` — skip that site folder. Repeat the field for more than one site.
 - Neither — edit all sites (default).
 
 Returns `202` with a new `job_id`. Poll until `done`, then download. The apply zip contains the Results workbooks and only the `.vsdx` files step 04 edited (a file counts as edited when a `Name__OLD_<stamp>.vsdx` backup sits beside it). The full drawing copy and those backups stay on the server.
@@ -481,17 +501,19 @@ Returns `202` with a new `job_id`. Poll until `done`, then download. The apply z
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| `GET` | `/` | health + usage (no key) |
-| `POST` | `/run-to-compare` | phase 1: 01→03 Excel for review |
-| `POST` | `/apply-edits` | phase 2: 04→05 with your choices |
-| `GET` | `/jobs` | list jobs |
-| `GET` | `/jobs/{id}` | status. `progress` is the last log line. `keep_for` and `keep_unit` are the delete clock |
-| `GET` | `/jobs/{id}/log` | last 80 log lines (`tail=0` for the full log) |
-| `GET` | `/jobs/{id}/download` | result zip |
-| `DELETE` | `/jobs/{id}` | forget job + delete temp files |
+| `GET` | `/route` | health + usage (no key) |
+| `POST` | `/route/run-to-compare` | phase 1: 01→03 Excel for review |
+| `POST` | `/route/apply-edits` | phase 2: 04→05 with your choices |
+| `GET` | `/route/jobs` | list jobs |
+| `GET` | `/route/jobs/{id}` | status. `progress` is the last log line. `keep_for` and `keep_unit` are the delete clock |
+| `GET` | `/route/jobs/{id}/log` | last 80 log lines (`tail=0` for the full log) |
+| `GET` | `/route/jobs/{id}/download` | result zip |
+| `DELETE` | `/route/jobs/{id}` | forget job + delete temp files |
 
 ### Notes
 
 - The compare job's folder stays until you delete it, or until `keep_for` runs out after the job finishes. Do not delete the compare job before the apply download has finished.
 - The pipeline runs as a subprocess with `cwd` set to a temp dir, so it never touches your real `data/` or `drawings/`.
 - Jobs are stored in memory; one server instance only. Restart loses in-flight jobs.
+- Apply writes ready rows on a site folder that 02a marked with more than one unmarked drawing. The 03 Summary still names that folder.
+- A 02a page-review row keeps a blank Visio IP in 03 and 05 until a person checks the page. Step 05 Person action is Check Visio IP on the drawing.

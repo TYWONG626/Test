@@ -2,10 +2,10 @@
 
 Two-phase workflow
 -----------------
-1. **Compare** (``POST /run-to-compare``): runs 01 → 02a → 02b → 03 and
+1. **Compare** (``POST /route/run-to-compare``): runs 01 → 02a → 02b → 03 and
    returns the Excel reports for human review. The temp dir is kept on the
    server so phase 2 can resume from 04 without re-running 01–03.
-2. **Apply** (``POST /apply-edits``): reuses the compare job's temp dir and
+2. **Apply** (``POST /route/apply-edits``): reuses the compare job's temp dir and
    runs 04 → 05 with the caller's chosen fix categories and site filters.
    Returns the edited Visio drawings + the 05 report.
 
@@ -114,9 +114,19 @@ def _iter_edited_visio(cdn_root: Path):
     """
     if not cdn_root.is_dir():
         return
-    for version in sorted(cdn_root.iterdir()):
-        if not version.is_dir():
-            continue
+    versions = [
+        version
+        for version in cdn_root.iterdir()
+        if version.is_dir()
+        and version.name.startswith("V")
+        and version.name[1:].isdigit()
+    ]
+    if not versions:
+        return
+    # One Apply writes one Vn folder. Zip only the newest version so a later
+    # Apply does not pack the same edited drawing twice.
+    latest = max(versions, key=lambda version: int(version.name[1:]))
+    for version in (latest,):
         for path in version.rglob("*.vsdx"):
             name = path.name
             if "__OLD_" in name:
@@ -148,15 +158,24 @@ def _zip_outputs(job: Job) -> Path:
     """
     out_zip = job.work_dir / "pipeline_results.zip"
     results = job.work_dir / "Results"
-    with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(out_zip, "w") as zf:
         if results.is_dir():
             for path in results.rglob("*"):
                 if path.is_file():
-                    zf.write(path, path.relative_to(job.work_dir))
+                    zf.write(
+                        path,
+                        path.relative_to(job.work_dir),
+                        compress_type=zipfile.ZIP_DEFLATED,
+                    )
         if job.phase != "compare":
             cdn = job.work_dir / "work" / "CDN"
             for vsdx, rel in _iter_edited_visio(cdn):
-                zf.write(vsdx, Path("drawings") / rel)
+                # A .vsdx is already a zip package. Store the same bytes.
+                zf.write(
+                    vsdx,
+                    Path("drawings") / rel,
+                    compress_type=zipfile.ZIP_STORED,
+                )
     return out_zip
 
 
@@ -222,6 +241,26 @@ def _arm_retention(job: Job) -> None:
             parent.delete_after = when
 
 
+def _safe_extract_zip(visio_zip: Path, drawings_dir: Path) -> None:
+    """Extract a Visio zip and refuse members that would land outside drawings/."""
+    dest_root = drawings_dir.resolve()
+    try:
+        zf = zipfile.ZipFile(visio_zip)
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Visio upload is not a valid zip.") from exc
+    with zf:
+        for info in zf.infolist():
+            name = str(info.filename or "").replace("\\", "/")
+            if not name or name.endswith("/"):
+                continue
+            if name.startswith("/") or name.startswith("../") or "/../" in f"/{name}":
+                raise ValueError("Visio zip contains an unsafe path.")
+            target = (dest_root / name).resolve()
+            if dest_root != target and dest_root not in target.parents:
+                raise ValueError("Visio zip contains an unsafe path.")
+        zf.extractall(drawings_dir)
+
+
 def _layout_inputs(
     work_dir: Path,
     visio_zip: Path,
@@ -232,8 +271,7 @@ def _layout_inputs(
     """Lay out drawings/ and data/ in the temp dir; return the four paths."""
     drawings_dir = work_dir / "drawings"
     drawings_dir.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(visio_zip) as zf:
-        zf.extractall(drawings_dir)
+    _safe_extract_zip(visio_zip, drawings_dir)
 
     data_dnac = work_dir / "data" / "DNAC"
     data_nce = work_dir / "data" / "NCE"
@@ -287,9 +325,13 @@ def start_compare_job(
     job.retain_amount = keep_for
     job.retain_unit = keep_unit
 
-    drawings_dir, dnac_dest, nce_dest, lldp_dest = _layout_inputs(
-        work_dir, visio_zip, dnac_file, nce_file, lldp_file
-    )
+    try:
+        drawings_dir, dnac_dest, nce_dest, lldp_dest = _layout_inputs(
+            work_dir, visio_zip, dnac_file, nce_file, lldp_file
+        )
+    except Exception:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        raise
 
     argv = [
         "--drawings", str(drawings_dir),
@@ -341,6 +383,8 @@ def start_apply_job(
             f"compare job {compare_job_id} is {parent.status}, not done"
         )
 
+    merged_excludes = list(excludes or [])
+
     job_id = uuid.uuid4().hex[:12]
     job = Job(job_id, parent.work_dir, phase="apply")
     job.parent_job_id = compare_job_id
@@ -381,10 +425,21 @@ def start_apply_job(
     # Site filters. Default (none) = all sites.
     for s in (sites or []):
         argv += ["--site", s]
-    for s in (excludes or []):
+    for s in merged_excludes:
         argv += ["--exclude", s]
 
-    _register(job)
+    with _JOBS_LOCK:
+        for existing in _JOBS.values():
+            if (
+                existing.phase == "apply"
+                and existing.parent_job_id == compare_job_id
+                and existing.status in ("queued", "running")
+            ):
+                raise ValueError(
+                    "An apply job is already running for this compare job. "
+                    "Wait until it finishes."
+                )
+        _JOBS[job.job_id] = job
     return _start(job, argv)
 
 

@@ -6,7 +6,7 @@ Every event is one stdout line::
     PROGRESS {"step": "05", "message": "pairing rows", "done": 1400, "total": 2249, "ts": ...}
 
 CMD users see them as ordinary log lines. The API runner parses them off the
-subprocess stream and exposes the latest one at ``GET /jobs/{id}/progress``.
+subprocess stream and exposes the latest one at ``GET /route/jobs/{id}/progress``.
 
 ``heartbeat`` wraps a long silent block so the log proves the process is
 alive while it works (the step 05 pairing pass sits quiet for minutes

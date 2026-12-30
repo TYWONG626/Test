@@ -26,6 +26,10 @@ from common import display_name
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 RESULTS = ROOT / "Results"
+_LIB = ROOT / "lib"
+if str(_LIB) not in sys.path:
+    sys.path.insert(0, str(_LIB))
+from compare_headers import canonical_header, header_has_catalog_name  # noqa: E402
 
 DEFAULT_ACTIONS_XLSX = RESULTS / "04_Visio_Update_Actions.xlsx"
 DEFAULT_LOG_STEM = RESULTS / "04_Visio_Update_log"
@@ -258,6 +262,60 @@ def _write_rows(ws, title: str, rows: list[dict], cols: list[str]) -> None:
         ws.auto_filter.ref = f"A3:{get_column_letter(len(cols))}{3 + len(rows)}"
 
 
+def _03_ready_split(compare_xlsx) -> dict[str, int]:
+    """Count 03 Pending and visio_fix_ready rows for the 04 Summary."""
+    path = Path(str(compare_xlsx or ""))
+    empty = {
+        "pending": 0,
+        "ready": 0,
+        "ready_not_pending": 0,
+        "pending_not_ready": 0,
+    }
+    if not path.is_file():
+        return empty
+    from openpyxl import load_workbook
+
+    wb = load_workbook(path, read_only=True, data_only=True)
+    try:
+        if "All APs" not in wb.sheetnames:
+            return empty
+        rows = wb["All APs"].iter_rows(values_only=True)
+        header = None
+        for raw in rows:
+            vals = [canonical_header(str(c).strip() if c is not None else "") for c in raw]
+            if header_has_catalog_name(vals) and "bucket" in vals:
+                header = vals
+                break
+        if not header:
+            return empty
+        i_bucket = header.index("bucket")
+        i_ready = header.index("visio_fix_ready") if "visio_fix_ready" in header else None
+        pending = ready = ready_not_pending = pending_not_ready = 0
+        for raw in rows:
+            bucket = str(raw[i_bucket] or "").strip() if i_bucket < len(raw) else ""
+            ready_flag = ""
+            if i_ready is not None and i_ready < len(raw):
+                ready_flag = str(raw[i_ready] or "").strip().lower()
+            is_ready = ready_flag in {"yes", "y", "true", "1"}
+            is_pending = bucket == "Pending to modify in Visio" or bucket.startswith("Modify Visio")
+            if is_pending:
+                pending += 1
+                if not is_ready:
+                    pending_not_ready += 1
+            if is_ready:
+                ready += 1
+                if not is_pending:
+                    ready_not_pending += 1
+        return {
+            "pending": pending,
+            "ready": ready,
+            "ready_not_pending": ready_not_pending,
+            "pending_not_ready": pending_not_ready,
+        }
+    finally:
+        wb.close()
+
+
 def write_actions_workbook_simple(
     path: Path,
     good: list[dict],
@@ -286,7 +344,7 @@ def write_actions_workbook_simple(
     ws["A1"] = "04 Visio update actions — what was applied vs skipped"
     ws["A1"].font = BOLD
     ws["A2"] = (
-        "Catalog AP name + port edits only. "
+        "Catalog AP name, IP, and port edits. "
         "Human follow-ups (spacing, add-to-map, LLDP, unreachable) are in step 05."
     )
     ws["A2"].fill = FILL_NOTE
@@ -308,16 +366,34 @@ def write_actions_workbook_simple(
     ws["B10"].fill = FILL_DIFF
     ws["A11"] = "All APs (good + modified + not modified)"
     ws["B11"] = len(pool)
+    ws["C11"] = "Catalog action list. 03 All APs also includes Visio-only rows."
 
-    ws["A13"] = "What to do next"
-    ws["A13"].font = BOLD
-    ws["A14"] = "1. Spot-check Modified in Visio."
-    ws["A15"] = "2. Review Not modified for human decisions."
-    ws["A16"] = "3. Run step 05 for spacing / incomplete labels / add-to-map / LLDP."
+    split = _03_ready_split(meta.get("compare_xlsx"))
+    ws["A12"] = "03 Modify Visio name, IP, or port"
+    ws["B12"] = split.get("pending", "")
+    ws["A13"] = "03 visio_fix_ready"
+    ws["B13"] = split.get("ready", "")
+    ws["A14"] = "03 visio_fix_ready, bucket is not Pending"
+    ws["B14"] = split.get("ready_not_pending", "")
+    ws["A15"] = "03 Pending, step 04 will not write"
+    ws["B15"] = split.get("pending_not_ready", "")
+    weak_skipped = sum(
+        1
+        for row in skipped
+        if "port link weak" in str(row.get("skip_reason") or "").casefold()
+    )
+    ws["A16"] = "Not modified because the Visio port link is weak"
+    ws["B16"] = weak_skipped
 
-    ws["A18"] = "Notes"
+    ws["A18"] = "What to do next"
     ws["A18"].font = BOLD
-    for i, note in enumerate(meta.get("notes") or [], start=19):
+    ws["A19"] = "1. Spot-check Modified in Visio."
+    ws["A20"] = "2. Review Not modified for human decisions."
+    ws["A21"] = "3. Run step 05 for spacing / incomplete labels / add-to-map / LLDP."
+
+    ws["A23"] = "Notes"
+    ws["A23"].font = BOLD
+    for i, note in enumerate(meta.get("notes") or [], start=24):
         ws.cell(i, 1, note)
     ws.column_dimensions["A"].width = 88
     ws.column_dimensions["B"].width = 14
@@ -365,7 +441,10 @@ def write_actions_workbook_simple(
 def main(argv: list[str] | None = None) -> int:
     global _FILE_FILTER, _SITE_FILTERS, _SITE_EXCLUDES, _WITH_STANDARDIZE, _FIX_CATEGORIES, _COMPARE_XLSX_FOR_03
 
-    from visio_site_scope import peel_site_shorthand_flags, resolve_site_scope
+    from visio_site_scope import (
+        peel_site_shorthand_flags,
+        resolve_site_scope,
+    )
 
     raw_argv = list(argv) if argv is not None else sys.argv[1:]
     argv_clean, site_shorthand, exclude_shorthand = peel_site_shorthand_flags(raw_argv)
@@ -408,7 +487,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "Also apply soft Path A near-miss renames/ports. "
-            "Those edits are tagged for Review auto-updated in step 05."
+            "Phase 2 soft=true writes the 03 planned Visio text. "
+            "Phase 2 soft=false leaves those rows for a person."
         ),
     )
     pre.add_argument(
@@ -505,6 +585,33 @@ def main(argv: list[str] | None = None) -> int:
         buckets["skipped"] = skipped
         return buckets
 
+    def _mask_apply_categories(buckets: dict, categories: set[str]) -> dict:
+        """Keep a selected row, but write only the requested name/IP/port fields."""
+        if not categories or "all" in categories:
+            return buckets
+        allow_name = bool(categories & {"ap_name", "path_separators"})
+        allow_port = "ap_port" in categories
+        allow_ip = "ap_ip" in categories
+        kept: list[dict] = []
+        skipped = list(buckets.get("skipped") or [])
+        for row in buckets.get("apply") or []:
+            out = dict(row)
+            if not allow_name:
+                out["will_edit_ap"] = False
+            if not allow_port:
+                out["will_edit_port"] = False
+            if not allow_ip:
+                out["will_edit_ip"] = False
+            if out.get("will_edit_ap") or out.get("will_edit_port") or out.get("will_edit_ip"):
+                kept.append(out)
+            else:
+                skipped.append(
+                    _skip_msg(out, "selected Apply category has no remaining text edit")
+                )
+        buckets["apply"] = kept
+        buckets["skipped"] = skipped
+        return buckets
+
     def classify_wrapped(all_results, K):
         buckets = orig_classify(all_results, K)
         if _WITH_STANDARDIZE:
@@ -521,6 +628,7 @@ def main(argv: list[str] | None = None) -> int:
             fix_index = load_03_fix_index(gate_path)
             if _FIX_CATEGORIES:
                 buckets = filter_buckets_by_03(buckets, fix_index, _FIX_CATEGORIES)
+                buckets = _mask_apply_categories(buckets, _FIX_CATEGORIES)
             else:
                 from visio_fix_03 import row_glued_ip_ready
 
@@ -595,7 +703,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print("  AP path standardize: OFF (faster; prior step-04 style)")
     if _SOFT:
-        print("  Soft Path A apply: ON (--soft); step 05 → Review auto-updated")
+        print("  Soft Path A apply: ON (--soft); step 04 writes the 03 planned Visio text")
     else:
         print("  Soft Path A apply: OFF (review-only; pass --soft to write)")
     if _FILE_FILTER:

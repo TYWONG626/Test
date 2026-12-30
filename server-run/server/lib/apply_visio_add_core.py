@@ -530,6 +530,9 @@ def apply_add_aps(
             for row in rows:
                 failed.append({**row, "skip_reason": f"CDN file missing: {path}"})
             continue
+        from modify_logic import detach_hardlinked_drawing
+
+        detach_hardlinked_drawing(path)
         try:
             diagram = Diagram(str(path))
         except Exception as exc:

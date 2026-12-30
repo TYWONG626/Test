@@ -49,6 +49,7 @@ from common import (  # noqa: E402
 _LIB = Path(__file__).resolve().parent
 if str(_LIB) not in sys.path:
     sys.path.insert(0, str(_LIB))
+from compare_headers import display_header  # noqa: E402
 try:
     from accuracy_glue import visio_text_edit_allowed  # noqa: E402
 except ImportError:
@@ -463,6 +464,12 @@ def classify_row(row: dict, *, placement_index: dict | None = None) -> dict:
                     f"(Visio={_clean(row.get('visio_switch'))} vs "
                     f"catalog={_clean(row.get('dnac_switch'))})"
                 )
+            if "page_review" in _clean(row.get("visio_ip_flags")).casefold():
+                bucket = "VISIO_IP_VERIFY"
+                human = (
+                    "02a withheld the Visio IP on this page. "
+                    "Check the page by hand before treating the AP as aligned."
+                )
         elif port_status == "Visio missing":
             bucket = "MANUAL_PORT_ON_VISIO"
             human = (
@@ -509,8 +516,8 @@ def classify_row(row: dict, *, placement_index: dict | None = None) -> dict:
         if rec_ap or rec_port:
             bucket = "VISIO_GLUE_REVIEW"
             human = (
-                "Review [soft name pair] — identity not hard-paired; "
-                "no auto Visio write until confirmed"
+                "Review [soft name pair] — phase 1 plans the Visio text change; "
+                "phase 2 writes it when soft is true"
             )
         elif not uplink and alive is True:
             bucket = "ENABLE_LLDP"
@@ -520,7 +527,10 @@ def classify_row(row: dict, *, placement_index: dict | None = None) -> dict:
             )
         else:
             bucket = "REVIEW"
-            human = "Review [soft name pair] — confirm identity before editing Visio"
+            human = (
+                "Review [soft name pair] — phase 1 plans the Visio text change; "
+                "phase 2 writes it when soft is true"
+            )
     else:
         # Catalog AP with no Visio pair
         ap = _clean(row.get("dnac_ap_name"))
@@ -762,7 +772,7 @@ def enrich_compare_result(result: dict) -> dict:
     for row in soft_pool:
         annotate_soft_pair_fields(row)
         sb = _clean(row.get("story_bucket"))
-        if sb.startswith("Review [soft"):
+        if sb.startswith("Review [soft") or "soft name" in sb.casefold() or "soft port" in sb.casefold():
             row["soft_pair_category"] = sb
     result["soft_pair_rows"] = [r for r in soft_pool if _clean(r.get("soft_pair_kind"))]
     try:
@@ -779,6 +789,18 @@ def enrich_compare_result(result: dict) -> dict:
             result["story_counts"] = dict(
                 sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
             )
+            from story_03 import (
+                assign_work_groups,
+                collect_source_not_joined,
+                count_work_groups,
+            )
+
+            pool = list(result.get("all_results") or []) + visio_only
+            assign_work_groups(pool)
+            result["source_not_joined"] = collect_source_not_joined(
+                list(result.get("all_results") or [])
+            )
+            result["work_group_counts"] = count_work_groups(pool)
         except ImportError:
             pass
     except ImportError:
@@ -963,7 +985,7 @@ PORT_COSMETIC_WORKLIST_COLS = [
 def _write_sheet(wb: Workbook, title: str, rows: list[dict], cols: list[str]) -> None:
     ws = wb.create_sheet(title[:31])
     for i, col in enumerate(cols, 1):
-        cell = ws.cell(1, i, col)
+        cell = ws.cell(1, i, display_header(col))
         cell.fill = HEADER_FILL
         cell.font = HEADER_FONT
     for ri, row in enumerate(rows, 2):
@@ -1329,7 +1351,7 @@ def write_03_grouped_table(
                 extra.fill = fill
         for i, col in enumerate(group_cols):
             ci = col_start + i
-            sub = ws.cell(2, ci, col)
+            sub = ws.cell(2, ci, display_header(col))
             sub.fill = fill
             sub.font = hfont
             sub.alignment = Alignment(vertical="center", wrap_text=True)
@@ -1351,7 +1373,7 @@ MAIN_03_BANNER_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "What to do first",
         "1F4E79",
-        ("bucket", "controller_tags", "compare_flags", "migration_confidence", "story_detail"),
+        ("work_group", "bucket", "controller_tags", "compare_flags", "migration_confidence", "story_detail"),
     ),
     (
         "Planned Visio text fix (step 04)",
@@ -1377,7 +1399,19 @@ MAIN_03_BANNER_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "prior_run_at",
         ),
     ),
-    ("Which AP (catalog ↔ Visio)", "7F7F7F", ("dnac_ap_name", "visio_ap_name", "paired")),
+    (
+        "Which AP (catalog ↔ Visio)",
+        "7F7F7F",
+        (
+            "dnac_ap_name",
+            "DNAC_name",
+            "NCE_name",
+            "LLDP_name",
+            "visio_ap_name",
+            "same_ip_visio_name",
+            "paired",
+        ),
+    ),
     (
         "Up or down (controllers & LLDP)",
         "7030A0",
@@ -1400,12 +1434,22 @@ MAIN_03_BANNER_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "IP addresses",
         "2E75B6",
-        ("trusted_ip", "visio_ip", "DNAC_ip", "NCE_ip", "LLDP_ip"),
+        (
+            "trusted_ip",
+            "visio_ip",
+            "visio_ip_printed",
+            "DNAC_ip",
+            "NCE_ip",
+            "LLDP_ip",
+            "DNAC_mac",
+            "NCE_mac",
+            "LLDP_mac",
+        ),
     ),
     (
         "Ports on drawing vs catalog",
         "808000",
-        ("dnac_port", "visio_port", "port_status", "lldp_contradiction"),
+        ("dnac_port", "visio_port", "port_status", "lldp_contradiction", "source_identity_mismatch"),
     ),
     (
         "Migration twin",
@@ -1434,6 +1478,9 @@ MAIN_03_BANNER_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "source_conflict",
             "mac_conflict",
             "identity_class",
+            "review_tag",
+            "related_ap_names",
+            "lldp_switch",
         ),
     ),
     (
@@ -1554,6 +1601,9 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
         STORY_CHECK_TAG,
         STORY_DEAD,
         STORY_ENABLE_LLDP,
+        STORY_LLDP_COLLECT,
+        STORY_LLDP_FIND_SWITCH,
+        STORY_LLDP_POLL,
         STORY_MIGRATION_NEW,
         STORY_MIGRATION_NEW_POTENTIAL,
         STORY_MIGRATION_OLD,
@@ -1563,6 +1613,8 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
         STORY_PENDING_VISIO,
         STORY_REVIEW,
         STORY_REVIEW_STATUS_SPLIT,
+        STORY_REVIEW_SOURCE_IDENTITY,
+        STORY_REVIEW_SAME_IP_VISIO_NAME,
         STORY_SOFT_NAME_AND_PORT,
         STORY_SOFT_NAME_PAIR,
         STORY_SOFT_VISIO_PORT,
@@ -1570,6 +1622,7 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
     )
     note = PatternFill("solid", fgColor="DEEBF7")
     main_cols = [
+        "work_group",
         "bucket",
         "controller_tags",
         "compare_flags",
@@ -1592,7 +1645,11 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
         "delta_port",
         "prior_run_at",
         "dnac_ap_name",
+        "DNAC_name",
+        "NCE_name",
+        "LLDP_name",
         "visio_ap_name",
+        "same_ip_visio_name",
         "paired",
         "controller_status",
         "controller_status_source",
@@ -1604,15 +1661,20 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
         "in_LLDP",
         "trusted_ip",
         "visio_ip",
+        "visio_ip_printed",
         "ap_icon",
         "visio_layout",
         "DNAC_ip",
         "NCE_ip",
         "LLDP_ip",
+        "DNAC_mac",
+        "NCE_mac",
+        "LLDP_mac",
         "dnac_port",
         "visio_port",
         "port_status",
         "lldp_contradiction",
+        "source_identity_mismatch",
         "migration_with",
         "place_match",
         "description_note",
@@ -1630,6 +1692,9 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
         "source_conflict",
         "mac_conflict",
         "identity_class",
+        "review_tag",
+        "related_ap_names",
+        "lldp_switch",
         "recommend_visio_ap_name",
         "recommend_visio_port",
         "visio_pair_method",
@@ -1657,12 +1722,16 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
         ("Dead AP", STORY_DEAD),
         ("Active add Visio", STORY_ACTIVE),
         ("Check Visio tag", STORY_CHECK_TAG),
-        ("Enable LLDP", STORY_ENABLE_LLDP),
-        ("Visio only", STORY_VISIO_ONLY),
+        ("Poll LLDP", STORY_LLDP_POLL),
+        ("Collect LLDP switch", STORY_LLDP_COLLECT),
+        ("Find access switch", STORY_LLDP_FIND_SWITCH),
+        ("Check Visio AP", STORY_VISIO_ONLY),
         ("Review both up", STORY_BOTH_UP),
         ("Review shared IP mig", STORY_SHARED_IP_MIGRATION_LIVE),
         ("Review weak link", STORY_REVIEW_WEAK_GLUE),
         ("Review status split", STORY_REVIEW_STATUS_SPLIT),
+        ("Review source identity", STORY_REVIEW_SOURCE_IDENTITY),
+        ("Review same IP Visio name", STORY_REVIEW_SAME_IP_VISIO_NAME),
         ("Aligned", STORY_ALIGNED),
         ("Pending Visio edit", STORY_PENDING_VISIO),
         ("Soft name pair", STORY_SOFT_NAME_PAIR),
@@ -1682,9 +1751,17 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
         write_03_grouped_table(ws, rows, cols, col_map, cell_value=cell_value)
 
     pool = list(result.get("all_results") or []) + list(result.get("visio_only_worklist") or [])
+    try:
+        from common import printed_ap_text_ip
+    except ImportError:
+        printed_ap_text_ip = None  # type: ignore
     for row in pool:
         if not row.get("bucket"):
             row["bucket"] = row.get("story_bucket") or ""
+        if printed_ap_text_ip and not row.get("visio_ip_printed"):
+            row["visio_ip_printed"] = printed_ap_text_ip(
+                row, text_key="ap_text", name_key="visio_ap_name"
+            )
 
     wb = Workbook()
     summary = wb.active
@@ -1694,22 +1771,31 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
     summary["A2"] = (
         "Use column bucket for what to do now; catalog_delta columns compare name/IP/port/status vs prior run only. "
         "migration_confidence (firm/potential) applies on migration buckets only. "
-        "visio_fix_ready=yes (green columns on All APs) flags step 04 text fixes, usually with Aligned or Pending. "
+        "visio_text_differs lists the Visio name, IP, port, or path text that differs. "
+        "step_04_may_write=yes means step 04 may write that row for the selected categories. "
+        "A filled visio_text_differs with step_04_may_write=no stays for a person. "
+        "catalog_ap_name and catalog_port come from DNAC, NCE, or LLDP. "
         "alignment_bucket is the technical class for step 05. "
         "Row 1 = colored group, row 2 = field name."
     )
     summary["A2"].fill = note
     summary.merge_cells("A2:D2")
-    summary["A4"] = "Bucket"
+    summary["A4"] = "Big bucket"
     summary["B4"] = "Count"
-    summary["C4"] = "No Visio text problem"
-    summary["D4"] = "Visio text problem (planned)"
     summary["A4"].font = BOLD
     summary["B4"].font = BOLD
-    summary["C4"].font = BOLD
-    summary["D4"].font = BOLD
-    story_visio_health = result.get("story_visio_text_health") or {}
     row_i = 5
+    for name, count in (result.get("work_group_counts") or {}).items():
+        summary.cell(row_i, 1, name)
+        summary.cell(row_i, 2, count)
+        row_i += 1
+    row_i += 1
+    summary.cell(row_i, 1, "Bucket").font = BOLD
+    summary.cell(row_i, 2, "Count").font = BOLD
+    summary.cell(row_i, 3, "No Visio text problem").font = BOLD
+    summary.cell(row_i, 4, "Visio text problem (planned)").font = BOLD
+    row_i += 1
+    story_visio_health = result.get("story_visio_text_health") or {}
     for name, count in (result.get("story_counts") or {}).items():
         summary.cell(row_i, 1, name)
         summary.cell(row_i, 2, count)
@@ -1717,7 +1803,60 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
         summary.cell(row_i, 3, health.get("ok", 0))
         summary.cell(row_i, 4, health.get("problem", 0))
         row_i += 1
+    pool_for_counts = list(result.get("all_results") or []) + list(
+        result.get("visio_only_worklist") or []
+    )
+    enable_sheet_n = sum(
+        1
+        for row in pool_for_counts
+        if _clean(row.get("work_group")) == "Check LLDP"
+        or _clean(row.get("story_bucket")).startswith("Enable LLDP")
+        or _clean(row.get("bucket")).startswith("Enable LLDP")
+        or _clean(row.get("story_bucket")).startswith("Poll LLDP")
+        or _clean(row.get("story_bucket")).startswith("Collect LLDP")
+        or _clean(row.get("story_bucket")).startswith("Find the access switch")
+    )
+    missing_icon_n = sum(
+        1
+        for row in pool_for_counts
+        if "missing AP icon" in _clean(row.get("bucket"))
+    )
+    catalog_n = sum(1 for row in pool_for_counts if _clean(row.get("dnac_ap_name")))
+    visio_only_n = sum(
+        1
+        for row in pool_for_counts
+        if not _clean(row.get("dnac_ap_name")) and _clean(row.get("visio_ap_name"))
+    )
     row_i += 1
+    summary.cell(row_i, 1, "Check LLDP rows").font = BOLD
+    summary.cell(row_i, 2, enable_sheet_n)
+    row_i += 1
+    summary.cell(row_i, 1, "  of which missing AP icon")
+    summary.cell(row_i, 2, missing_icon_n)
+    row_i += 1
+    summary.cell(
+        row_i,
+        1,
+        "Check LLDP is the big bucket. Poll LLDP, Collect LLDP from this switch, and Find the access switch are the small jobs.",
+    )
+    summary.merge_cells(start_row=row_i, start_column=1, end_row=row_i, end_column=4)
+    row_i += 1
+    summary.cell(row_i, 1, "All APs rows").font = BOLD
+    summary.cell(row_i, 2, len(pool_for_counts))
+    row_i += 1
+    summary.cell(row_i, 1, "  catalog rows")
+    summary.cell(row_i, 2, catalog_n)
+    row_i += 1
+    summary.cell(row_i, 1, "  Visio-only rows")
+    summary.cell(row_i, 2, visio_only_n)
+    row_i += 1
+    summary.cell(
+        row_i,
+        1,
+        "03 All APs includes catalog rows and Visio-only rows. 04 All APs is the catalog action list.",
+    )
+    summary.merge_cells(start_row=row_i, start_column=1, end_row=row_i, end_column=4)
+    row_i += 2
     summary.cell(row_i, 1, "Controller export collection day").font = BOLD
     row_i += 1
     export_status = _clean(result.get("export_collection_status") or "unknown").lower()
@@ -1744,6 +1883,59 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
         summary.merge_cells(start_row=row_i, start_column=1, end_row=row_i, end_column=4)
         row_i += 1
     row_i += 1
+    folder_warnings = [
+        str(item).strip()
+        for item in (result.get("drawing_folder_warnings") or [])
+        if str(item).strip()
+    ]
+    summary.cell(row_i, 1, "Site folders with more than one unmarked drawing").font = BOLD
+    row_i += 1
+    if folder_warnings:
+        for warning in folder_warnings:
+            cell = summary.cell(row_i, 1, warning)
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+            cell.fill = FILL_WARN
+            summary.merge_cells(start_row=row_i, start_column=1, end_row=row_i, end_column=4)
+            row_i += 1
+        hold = summary.cell(
+            row_i,
+            1,
+            "Those site folders still have more than one unmarked drawing. Mark or remove the older drawing when you can. Apply still writes the ready rows on the drawings that were read.",
+        )
+        hold.alignment = Alignment(wrap_text=True, vertical="top")
+        summary.merge_cells(start_row=row_i, start_column=1, end_row=row_i, end_column=4)
+        row_i += 1
+    else:
+        summary.cell(row_i, 1, "None. Each site folder read for this compare has one unmarked drawing.")
+        row_i += 1
+    row_i += 1
+    page_review_pages = []
+    seen_pages = set()
+    for row in pool:
+        flags = _clean(row.get("visio_ip_flags")).casefold()
+        if "page_review" not in flags:
+            continue
+        label = " / ".join(
+            part
+            for part in (
+                Path(_clean(row.get("visio_source_file"))).name,
+                _clean(row.get("visio_page")),
+            )
+            if part
+        )
+        if label and label not in seen_pages:
+            seen_pages.add(label)
+            page_review_pages.append(label)
+    summary.cell(row_i, 1, "Pages whose Visio IP still needs a hand check").font = BOLD
+    row_i += 1
+    if page_review_pages:
+        for label in page_review_pages:
+            summary.cell(row_i, 1, label)
+            row_i += 1
+    else:
+        summary.cell(row_i, 1, "None. Every withheld thin IP page is clear, or the AP text already printed the IP.")
+        row_i += 1
+    row_i += 1
     cd = result.get("catalog_delta_counts") or {}
     summary.cell(row_i, 1, "Vs prior Record run").font = BOLD
     row_i += 1
@@ -1768,9 +1960,30 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
     if vready or vfc:
         summary.cell(row_i, 1, "Visio fix ready (04)").font = BOLD
         row_i += 1
-        summary.cell(row_i, 1, "Rows flagged visio_fix_ready")
+        summary.cell(row_i, 1, "Rows flagged step_04_may_write")
         summary.cell(row_i, 2, vready)
         row_i += 1
+        pending_ready = int(result.get("visio_fix_ready_pending") or 0)
+        pending_count = int(result.get("pending_count") or 0)
+        pending_not_ready = int(result.get("pending_not_ready_count") or 0)
+        ready_other = result.get("visio_fix_ready_other") or {}
+        summary.cell(row_i, 1, "Modify Visio name, IP, or port")
+        summary.cell(row_i, 2, pending_count)
+        row_i += 1
+        summary.cell(row_i, 1, "  Pending and step_04_may_write")
+        summary.cell(row_i, 2, pending_ready)
+        row_i += 1
+        summary.cell(row_i, 1, "  Pending, step 04 will not write")
+        summary.cell(row_i, 2, pending_not_ready)
+        row_i += 1
+        other_total = sum(int(v or 0) for v in ready_other.values())
+        summary.cell(row_i, 1, "  step_04_may_write, bucket is not Pending")
+        summary.cell(row_i, 2, other_total)
+        row_i += 1
+        for bucket_name, count in sorted(ready_other.items()):
+            summary.cell(row_i, 1, f"    {bucket_name}")
+            summary.cell(row_i, 2, int(count or 0))
+            row_i += 1
         for label, key in (
             ("ap_name", "ap_name"),
             ("ap_ip", "ap_ip"),
@@ -1855,4 +2068,42 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
         if not r.get("bucket"):
             r["bucket"] = r.get("story_bucket") or r.get("soft_pair_category") or ""
     write_table(wb.create_sheet("Soft pairs"), soft_rows, SOFT_PAIR_COLS, SOFT_PAIR_COL_HEADER)
-    return save_fn(wb, Path(path))
+    source_rows = list(result.get("source_not_joined") or [])
+    source_cols = [
+        "work_group",
+        "job",
+        "ap_name",
+        "bucket",
+        "identity_class",
+        "review_tag",
+        "related_ap_names",
+        "source_identity_mismatch",
+        "DNAC_name",
+        "NCE_name",
+        "LLDP_name",
+        "DNAC_mac",
+        "NCE_mac",
+        "LLDP_mac",
+        "DNAC_ip",
+        "NCE_ip",
+        "LLDP_ip",
+        "in_DNAC",
+        "in_NCE",
+        "in_LLDP",
+    ]
+    write_table(
+        wb.create_sheet("Source records not joined"),
+        source_rows,
+        source_cols,
+        {col: (col, "1F4E79") for col in source_cols},
+    )
+    written = save_fn(wb, Path(path))
+    try:
+        from ap_record_03b import write_03b_ap_record
+
+        catalog_path = Path(path).parent / "01_AP_Source_Catalog.xlsx"
+        written_03b = write_03b_ap_record(Path(path).parent / "03b_AP_Record.xlsx", result, catalog_path)
+        print(f"Wrote: {written_03b}", flush=True)
+    except Exception as exc:
+        print(f"03b AP record was not written: {exc}", flush=True)
+    return written

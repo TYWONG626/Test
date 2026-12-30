@@ -34,9 +34,11 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 import re
 import sys
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -428,17 +430,67 @@ def classify_ap(
     }
 
 
+def _vendor_worker_count(drawing_count: int) -> int:
+    if drawing_count <= 1:
+        return 1
+    raw = (os.environ.get("VISIO_02B_WORKERS") or os.environ.get("VISIO_02A_WORKERS") or "").strip()
+    if raw.isdigit():
+        return max(1, min(int(raw), drawing_count))
+    cpu = os.cpu_count() or 4
+    return max(1, min(drawing_count, max(2, min(8, cpu))))
+
+
+def _read_vendor_drawing(path_str: str) -> dict:
+    """Read one drawing in a worker. Classification stays in the parent, in file order."""
+    here = Path(__file__).resolve().parent
+    if str(here) not in sys.path:
+        sys.path.insert(0, str(here))
+    import visio_extract_core as visio
+
+    try:
+        pages, _reader = visio.read_drawing(Path(path_str))
+        return {"ok": True, "path": path_str, "pages": pages, "error": ""}
+    except Exception as exc:
+        return {"ok": False, "path": path_str, "pages": [], "error": str(exc)}
+
+
 def collect_vendor_rows(visio, folder: Path) -> tuple[list[dict], list[str]]:
     drawings, notes = visio.current_drawings(folder)
     rows: list[dict] = []
     total = len(drawings)
-    for index, drawing in enumerate(drawings, 1):
-        print(f"Reading {index}/{total}: {drawing.name}", flush=True)
+    workers = _vendor_worker_count(total)
+    loaded: list[dict | None] = [None] * total
+    if workers == 1:
+        for index, drawing in enumerate(drawings):
+            print(f"Reading {index + 1}/{total}: {drawing.name}", flush=True)
+            loaded[index] = _read_vendor_drawing(str(drawing))
+    else:
+        print(f"02b reading {total} drawing(s) with {workers} worker(s)", flush=True)
+        done_n = 0
         try:
-            pages, _reader = visio.read_drawing(drawing)
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                future_map = {
+                    pool.submit(_read_vendor_drawing, str(drawing)): index
+                    for index, drawing in enumerate(drawings)
+                }
+                for fut in as_completed(future_map):
+                    index = future_map[fut]
+                    loaded[index] = fut.result()
+                    done_n += 1
+                    print(f"Reading {done_n}/{total}: {Path(loaded[index]['path']).name}", flush=True)
         except Exception as exc:
-            notes.append(f"{drawing}: {exc}")
+            print(f"02b parallel read failed ({exc}); reading one file at a time", flush=True)
+            loaded = [None] * total
+            for index, drawing in enumerate(drawings):
+                print(f"Reading {index + 1}/{total}: {drawing.name}", flush=True)
+                loaded[index] = _read_vendor_drawing(str(drawing))
+
+    for index, drawing in enumerate(drawings, 1):
+        payload = loaded[index - 1] or {"ok": False, "pages": [], "error": "worker returned nothing"}
+        if not payload.get("ok"):
+            notes.append(f"{drawing}: {payload.get('error') or 'read failed'}")
             continue
+        pages = payload.get("pages") or []
 
         # Skip marked / floor-plan pages like Visio.py
         usable = []

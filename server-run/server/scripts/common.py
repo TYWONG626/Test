@@ -927,6 +927,21 @@ def _ap_ips_on_one_label(text: str) -> list[str]:
     return kept
 
 
+def printed_ap_text_ip(row: dict, *, text_key: str = "ap_text", name_key: str = "visio_ap_name") -> str:
+    """One AP IP printed in the same text as this AP name, or blank."""
+    text = str(row.get(text_key) or row.get("text") or row.get("ap_text") or "")
+    name = str(row.get(name_key) or row.get("ap_name") or row.get("visio_ap_name") or "")
+    ips = _ap_ips_on_one_label(text)
+    if len(ips) != 1:
+        return ""
+    ip = ips[0]
+    if name and name not in text and normalize_name(name) not in normalize_name(text):
+        return ""
+    if not _row_label_owns_single_ip(row, text, ip):
+        return ""
+    return ip
+
+
 def assign_visio_ap_ips(
     rows: list[dict],
     *,
@@ -945,6 +960,20 @@ def assign_visio_ap_ips(
     prepared: list[tuple[dict, list[str], str]] = []
     owners: dict[tuple[str, str], set[str]] = {}
     for row in rows or []:
+        flags = str(row.get("visio_ip_flags") or "")
+        tier = str(row.get("ip_pair_tier") or "")
+        printed = printed_ap_text_ip(row, text_key=text_key, name_key=name_key)
+        if printed:
+            current = str(row.get("visio_ip") or "").strip()
+            if not current or current == printed:
+                row["visio_ip"] = printed
+                row["visio_ip_read"] = "exact"
+                row.setdefault("visio_ip_from", "ap_text")
+                continue
+        if tier == "page_review" or "page_review" in flags.casefold():
+            row["visio_ip"] = ""
+            row["visio_ip_read"] = "none"
+            continue
         if str(row.get("visio_ip") or "").strip():
             if not str(row.get("visio_ip_read") or "").strip():
                 row["visio_ip_read"] = "exact"

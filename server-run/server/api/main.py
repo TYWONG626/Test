@@ -1,17 +1,20 @@
 """FastAPI service: run the AP catalog vs Visio pipeline from an HTTP call.
 
+Clients use this PC's name and the ``/route`` path, for example
+``http://WORKING:8000/route``. The Wi-Fi address is not part of that URL.
+
 Endpoints
 ---------
-- ``GET  /``                      health + usage
-- ``GET  /jobs``                  list jobs
-- ``GET  /jobs/{job_id}``         job status
-- ``GET  /jobs/{job_id}/log``     job stdout/stderr (plain text)
-- ``GET  /jobs/{job_id}/download`` result zip (when done)
-- ``DELETE /jobs/{job_id}``       forget a job and delete its temp files
+- ``GET  /route``                      health + usage
+- ``GET  /route/jobs``                  list jobs
+- ``GET  /route/jobs/{job_id}``         job status
+- ``GET  /route/jobs/{job_id}/log``     job stdout/stderr (plain text)
+- ``GET  /route/jobs/{job_id}/download`` result zip (when done)
+- ``DELETE /route/jobs/{job_id}``       forget a job and delete its temp files
 
-All endpoints except ``GET /`` require the ``X-API-Key`` header.
+All endpoints except ``GET /route`` require the ``X-API-Key`` header.
 
-Inputs (multipart form on POST /run-to-compare)
+Inputs (multipart form on POST /route/run-to-compare)
 ---------------------------------------------
 - ``visio``   a .zip of the Visio bundle (the ``Visio D-M-YYYY`` folder, or a
               flat tree of site folders with .vsdx files)
@@ -31,11 +34,14 @@ Optional query flags (mirror the CLI)
 from __future__ import annotations
 
 import os
+import socket
+import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
 from .auth import require_key
 from .runner import (
@@ -43,28 +49,60 @@ from .runner import (
     start_apply_job, start_compare_job,
 )
 
+_LIB = Path(__file__).resolve().parent.parent / "lib"
+if str(_LIB) not in sys.path:
+    sys.path.insert(0, str(_LIB))
+from source_files import source_upload_error
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    name = socket.gethostname()
+    print(f"This PC:  http://127.0.0.1:8000/route/docs")
+    print(f"Other PCs: http://{name}:8000/route/docs")
+    print("Other PCs must be on the same network as this server.")
+    print("If another PC cannot open the docs page, allow port 8000 in Windows Firewall.")
+    print("Download a finished zip before you restart. A restart clears every job_id.")
+    print("Start only one Apply for the same compare job.")
+    yield
+
+
 app = FastAPI(
     title="AP Catalog vs Visio Pipeline API",
     description="Run the Cisco↔Huawei AP catalog vs Visio alignment pipeline from an HTTP call.",
     version="0.1.0",
+    docs_url="/route/docs",
+    redoc_url=None,
+    openapi_url="/route/openapi.json",
+    lifespan=_lifespan,
 )
 
+router = APIRouter(prefix="/route")
 
-@app.get("/")
+
+@app.get("/", include_in_schema=False)
+@app.get("/docs", include_in_schema=False)
+def _open_route():
+    """Old bookmarks land on the route. The Wi-Fi address is not a client URL."""
+    return RedirectResponse(url="/route/docs")
+
+
+@router.get("")
+@router.get("/")
 def root():
     return {
         "service": "ap-catalog-vs-visio-pipeline",
         "status": "ok",
-        "docs": "/docs",
+        "docs": "/route/docs",
         "endpoints": {
-            "run_compare": "POST /run-to-compare  (phase 1: 01→03 Excel for review)",
-            "apply_edits": "POST /apply-edits     (phase 2: 04→05 with your choices)",
-            "status": "GET /jobs/{job_id}",
-            "progress": "GET /jobs/{job_id}/progress  (live step + done/total)",
-            "log": "GET /jobs/{job_id}/log",
-            "download": "GET /jobs/{job_id}/download",
-            "list": "GET /jobs",
-            "delete": "DELETE /jobs/{job_id}",
+            "run_compare": "POST /route/run-to-compare  (phase 1: 01→03 Excel for review)",
+            "apply_edits": "POST /route/apply-edits     (phase 2: 04→05 with your choices)",
+            "status": "GET /route/jobs/{job_id}",
+            "progress": "GET /route/jobs/{job_id}/progress  (live step + done/total)",
+            "log": "GET /route/jobs/{job_id}/log",
+            "download": "GET /route/jobs/{job_id}/download",
+            "list": "GET /route/jobs",
+            "delete": "DELETE /route/jobs/{job_id}",
         },
         "auth": "Send X-API-Key header on every call.",
         "workflow": "Phase 1 (run-to-compare) → review 03 Excel → Phase 2 (apply-edits with categories/sites).",
@@ -140,7 +178,7 @@ async def _save_uploads(visio, dnac, nce, lldp):
 # Phase 1: compare (01 → 02a → 02b → 03) — returns Excel for review
 # ---------------------------------------------------------------------------
 
-@app.post("/run-to-compare", dependencies=[Depends(require_key)])
+@router.post("/run-to-compare", dependencies=[Depends(require_key)])
 async def run_to_compare(
     visio: UploadFile = File(..., description="Zip of the Visio drawings (.vsdx)."),
     dnac: UploadFile = File(..., description="DNAC export. CSV or Excel."),
@@ -154,7 +192,7 @@ async def run_to_compare(
     ),
     soft: Optional[str] = Form(
         None,
-        description="Leave blank or type true. Soft pairing stays on. Type false only when you want that off.",
+        description="Leave blank or type true. Soft port links stay trusted. Same-IP name near-misses still appear in 03 as Review [soft name pair]. Type false only when you do not want soft port links trusted.",
     ),
     allow_mixed: Optional[str] = Form(
         None,
@@ -172,15 +210,34 @@ async def run_to_compare(
     upload_dir, visio_path, dnac_path, nce_path, lldp_path = await _save_uploads(
         visio, dnac, nce, lldp
     )
+    lldp_suffix = lldp_path.suffix.casefold()
+    if lldp_suffix not in {".xlsx", ".xlsm"}:
+        import shutil
+        shutil.rmtree(upload_dir, ignore_errors=True)
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "LLDP must be the neighbors Excel. "
+                "Run prepare_inputs.py first. This page cannot convert an LLDP JSON."
+            ),
+        )
+    source_error = source_upload_error(dnac_path, nce_path, lldp_path)
+    if source_error:
+        import shutil
+        shutil.rmtree(upload_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail=source_error)
     amount, unit = _retention(keep_for, keep_unit)
     try:
-        job = start_compare_job(
-            visio_path, dnac_path, nce_path, lldp_path,
-            soft=_bool_form(soft, True),
-            allow_mixed=_bool_form(allow_mixed, True),
-            keep_for=amount,
-            keep_unit=unit,
-        )
+        try:
+            job = start_compare_job(
+                visio_path, dnac_path, nce_path, lldp_path,
+                soft=_bool_form(soft, True),
+                allow_mixed=_bool_form(allow_mixed, True),
+                keep_for=amount,
+                keep_unit=unit,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         return JSONResponse(
             status_code=202,
             content={
@@ -188,13 +245,13 @@ async def run_to_compare(
                 "phase": "compare",
                 "status": job.status,
                 "message": (
-                    "Phase 1 (01→03) started. Poll GET /jobs/{job_id}; when done, "
-                    "download the Excel, review 03, then POST /apply-edits with "
+                    "Phase 1 (01→03) started. Poll GET /route/jobs/{job_id}; when done, "
+                    "download the Excel, review 03, then POST /route/apply-edits with "
                     "this job_id and your choices."
                 ),
-                "poll": f"/jobs/{job.job_id}",
-                "download": f"/jobs/{job.job_id}/download",
-                "next": f"POST /apply-edits  ({{\"compare_job_id\": \"{job.job_id}\", ...}})",
+                "poll": f"/route/jobs/{job.job_id}",
+                "download": f"/route/jobs/{job.job_id}/download",
+                "next": f"POST /route/apply-edits  ({{\"compare_job_id\": \"{job.job_id}\", ...}})",
             },
         )
     finally:
@@ -209,7 +266,7 @@ async def run_to_compare(
 _VALID_CATEGORIES = {"all", "ap_name", "ap_ip", "ap_port", "path_separators"}
 
 
-@app.post("/apply-edits", dependencies=[Depends(require_key)])
+@router.post("/apply-edits", dependencies=[Depends(require_key)])
 async def apply_edits(
     compare_job_id: str = Form(..., description="job_id from phase 1 (run-to-compare)"),
     categories: Optional[str] = Form(
@@ -226,7 +283,7 @@ async def apply_edits(
     ),
     soft: Optional[str] = Form(
         None,
-        description="Leave blank or type true. Soft apply stays on. Type false only when you want that off. Use the same choice as the compare job.",
+        description="Leave blank or type true. Soft apply stays on and writes the 03 planned soft-name pairs as normal Visio updates. Type false to leave those rows for a person.",
     ),
     allow_mixed: Optional[str] = Form(
         None,
@@ -273,20 +330,20 @@ async def apply_edits(
             "status": job.status,
             "message": (
                 "Phase 2 (04→05) started with your choices. "
-                "Poll GET /jobs/{job_id}; when done, download the edited Visio + 05 report."
+                "Poll GET /route/jobs/{job_id}; when done, download the edited Visio + 05 report."
             ),
-            "poll": f"/jobs/{job.job_id}",
-            "download": f"/jobs/{job.job_id}/download",
+            "poll": f"/route/jobs/{job.job_id}",
+            "download": f"/route/jobs/{job.job_id}/download",
         },
     )
 
 
-@app.get("/jobs", dependencies=[Depends(require_key)])
+@router.get("/jobs", dependencies=[Depends(require_key)])
 def jobs_list():
     return [j.summary() for j in list_jobs()]
 
 
-@app.get("/jobs/{job_id}", dependencies=[Depends(require_key)])
+@router.get("/jobs/{job_id}", dependencies=[Depends(require_key)])
 def job_status(job_id: str):
     job = get_job(job_id)
     if not job:
@@ -294,7 +351,7 @@ def job_status(job_id: str):
     return job.summary()
 
 
-@app.get("/jobs/{job_id}/progress", dependencies=[Depends(require_key)])
+@router.get("/jobs/{job_id}/progress", dependencies=[Depends(require_key)])
 def job_progress(job_id: str):
     """Latest structured pipeline event: step, message, done/total, timestamp.
 
@@ -315,7 +372,7 @@ def job_progress(job_id: str):
     }
 
 
-@app.get("/jobs/{job_id}/log", dependencies=[Depends(require_key)])
+@router.get("/jobs/{job_id}/log", dependencies=[Depends(require_key)])
 def job_log(
     job_id: str,
     tail: int = Query(
@@ -330,7 +387,7 @@ def job_log(
     return PlainTextResponse("\n".join(lines))
 
 
-@app.get("/jobs/{job_id}/download", dependencies=[Depends(require_key)])
+@router.get("/jobs/{job_id}/download", dependencies=[Depends(require_key)])
 def job_download(job_id: str):
     job = get_job(job_id)
     if not job:
@@ -347,10 +404,13 @@ def job_download(job_id: str):
     )
 
 
-@app.delete("/jobs/{job_id}", dependencies=[Depends(require_key)])
+@router.delete("/jobs/{job_id}", dependencies=[Depends(require_key)])
 def job_delete(job_id: str):
     job = get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Unknown job_id")
     cleanup_job(job)
     return {"deleted": job_id}
+
+
+app.include_router(router)

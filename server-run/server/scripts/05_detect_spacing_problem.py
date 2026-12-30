@@ -603,8 +603,8 @@ def _sheet_to_dicts(ws) -> list[dict]:
     headers = None
     for i, row in enumerate(rows[:10]):
         vals = [str(c).strip() if c is not None else "" for c in row]
-        if "dnac_ap_name" in vals or "action_bucket" in vals or "alignment_bucket" in vals:
-            headers = vals
+        if "dnac_ap_name" in vals or "catalog_ap_name" in vals or "action_bucket" in vals or "alignment_bucket" in vals:
+            headers = ["dnac_ap_name" if v == "catalog_ap_name" else "dnac_port" if v == "catalog_port" else "visio_problem_types" if v == "visio_text_differs" else "visio_fix_ready" if v == "step_04_may_write" else v for v in vals]
             header_i = i
             break
     if not headers:

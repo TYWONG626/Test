@@ -47,6 +47,7 @@ import shutil
 import sys
 from datetime import datetime
 from difflib import SequenceMatcher
+from functools import lru_cache
 from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
@@ -405,14 +406,11 @@ def _ap_num_equal(left: str, right: str) -> bool:
     return left.lstrip("0") == right.lstrip("0") or left == right
 
 
-def compare_ap_elements(left: str, right: str) -> tuple[int, int, dict[str, bool | str], bool]:
-    """Return (matched, considered, per-field detail, st1_sws_alias_only_site).
-
-    Each of the 5 elements is compared when at least one side has a value.
-    ST1 and SWS count as the same site.
-    """
-    left_parts = parse_ap_elements(left)
-    right_parts = parse_ap_elements(right)
+def _compare_parsed_parts(
+    left_parts: dict[str, str],
+    right_parts: dict[str, str],
+) -> tuple[int, int, dict[str, bool | str], bool]:
+    """Same element compare as compare_ap_elements, using already parsed names."""
     matched = 0
     considered = 0
     detail: dict[str, bool | str] = {}
@@ -445,6 +443,58 @@ def compare_ap_elements(left: str, right: str) -> tuple[int, int, dict[str, bool
     return matched, considered, detail, site_alias_only
 
 
+def compare_ap_elements(left: str, right: str) -> tuple[int, int, dict[str, bool | str], bool]:
+    """Return (matched, considered, per-field detail, st1_sws_alias_only_site).
+
+    Each of the 5 elements is compared when at least one side has a value.
+    ST1 and SWS count as the same site.
+    """
+    return _compare_parsed_parts(parse_ap_elements(left), parse_ap_elements(right))
+
+
+@lru_cache(maxsize=200_000)
+def _normalize_name_cached(name: str) -> str:
+    return normalize_name(name)
+
+
+@lru_cache(maxsize=200_000)
+def _parse_ap_elements_cached(name: str) -> tuple[str, str, str, str, str]:
+    parts = parse_ap_elements(name)
+    return (parts["site"], parts["floor"], parts["closet"], parts["ap_num"], parts["desc"])
+
+
+def _parts_dict(parts: tuple[str, str, str, str, str]) -> dict[str, str]:
+    return {
+        "site": parts[0],
+        "floor": parts[1],
+        "closet": parts[2],
+        "ap_num": parts[3],
+        "desc": parts[4],
+    }
+
+
+@lru_cache(maxsize=500_000)
+def _ap_similarity_cached(left: str, right: str) -> float:
+    """Identical to the old ap_similarity body; cache is speed only."""
+    a = _normalize_name_cached(left)
+    b = _normalize_name_cached(right)
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    matched, considered, _detail, site_alias_only = _compare_parsed_parts(
+        _parts_dict(_parse_ap_elements_cached(left)),
+        _parts_dict(_parse_ap_elements_cached(right)),
+    )
+    if considered >= 5 and matched >= 4:
+        if matched >= 5:
+            return PAIR_SITE_ALIAS_SCORE if site_alias_only else 1.0
+        return PAIR_LIKELY_SCORE
+    if considered < 5 and considered >= 3 and matched == considered:
+        return PAIR_SITE_ALIAS_SCORE if site_alias_only else 1.0
+    return 0.0
+
+
 def ap_similarity(left: str, right: str) -> float:
     """Structured AP similarity for pairing.
 
@@ -454,21 +504,7 @@ def ap_similarity(left: str, right: str) -> float:
     - Short names: every present element matches (≥3) → 1.0 / 0.99
     - Otherwise → 0.0 (do not pair; avoids SequenceMatcher false positives)
     """
-    a = normalize_name(left)
-    b = normalize_name(right)
-    if not a or not b:
-        return 0.0
-    if a == b:
-        return 1.0
-
-    matched, considered, _detail, site_alias_only = compare_ap_elements(left, right)
-    if considered >= 5 and matched >= 4:
-        if matched >= 5:
-            return PAIR_SITE_ALIAS_SCORE if site_alias_only else 1.0
-        return PAIR_LIKELY_SCORE
-    if considered < 5 and considered >= 3 and matched == considered:
-        return PAIR_SITE_ALIAS_SCORE if site_alias_only else 1.0
-    return 0.0
+    return _ap_similarity_cached(str(left or ""), str(right or ""))
 
 
 def similarity(left: str, right: str) -> float:
@@ -795,6 +831,7 @@ def load_visio_rows(
                     "glue_audit": _cell(row, header.get("glue_audit")),
                     "tripod_ok": _cell(row, header.get("tripod_ok")),
                     "visio_ip_flags": _cell(row, header.get("visio_ip_flags")),
+                    "ip_pair_tier": _cell(row, header.get("ip_pair_tier")),
                     "ap_icon": _cell(row, header.get("ap_icon")),
                     "visio_layout": _cell(row, header.get("visio_layout")),
                     "visio_ip_pairing_status": _cell(row, header.get("visio_ip_pairing_status")),
@@ -1902,6 +1939,60 @@ def _reach_split_note(item: dict, exclude: str = "") -> str:
     return ""
 
 
+def _ap_num_index_key(ap_num: str) -> str:
+    text = str(ap_num or "")
+    if not text:
+        return ""
+    return text.lstrip("0") or "0"
+
+
+def _hard_pair_keys(name: str) -> tuple[str, ...]:
+    """Index keys for a name that can still reach a hard-pair score.
+
+    A hard pair needs either the same normalised name, or at least 4 matching
+    elements (or every present element when the name is short). Any such pair
+    shares at least one of these keys, including ST1/SWS and AP# leading zeros.
+    """
+    keys: list[str] = []
+    text = str(name or "")
+    norm = _normalize_name_cached(text)
+    if norm:
+        keys.append("n:" + norm)
+    site, floor, closet, ap_num, desc = _parse_ap_elements_cached(text)
+    site_key = _site_key(site)
+    if site_key:
+        keys.append("s:" + site_key)
+    floor_key = _norm_token(floor)
+    if floor_key:
+        keys.append("f:" + floor_key)
+    closet_key = _norm_token(closet)
+    if closet_key:
+        keys.append("c:" + closet_key)
+    num_key = _ap_num_index_key(ap_num)
+    if num_key:
+        keys.append("a:" + num_key)
+    desc_key = _norm_token(desc)
+    if desc_key:
+        keys.append("d:" + desc_key)
+    return tuple(keys)
+
+
+def _build_visio_hard_index(visio_aps: list[dict]) -> dict[str, list[int]]:
+    index: dict[str, list[int]] = {}
+    for i, ap in enumerate(visio_aps):
+        for key in _hard_pair_keys(ap.get("visio_ap_name") or ""):
+            index.setdefault(key, []).append(i)
+    return index
+
+
+def _hard_pair_candidate_indices(names: list[str], index: dict[str, list[int]]) -> list[int]:
+    found: set[int] = set()
+    for name in names:
+        for key in _hard_pair_keys(name):
+            found.update(index.get(key, ()))
+    return sorted(found)
+
+
 def _assign_ap_pairs(
     visio_aps: list[dict],
     final_items: list[dict],
@@ -1922,53 +2013,84 @@ def _assign_ap_pairs(
         f"03 matching {total} catalog APs against {len(visio_aps)} Visio APs",
         flush=True,
     )
+    try:
+        from progress import emit as _progress_emit, heartbeat
+    except Exception:
+        def _progress_emit(step, message, **kwargs):
+            return None
+
+        class heartbeat:  # type: ignore
+            def __init__(self, *a, **k):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
     done = 0
-    for item in final_items:
-        dnac = item["dnac_ap_name"]
-        if not dnac:
-            continue
-        done += 1
-        clean_flag = _item_lifecycle_clean(item)
-        names = _item_names(item)
-        best_visio = ""
-        best_score = 0.0
-        for ap in visio_aps:
-            # Score against every recorded name of this AP (primary + per-source
-            # aliases); the strongest name evidence speaks for the row.
-            best_name, score = dnac, 0.0
-            for cand_name in names:
-                s = ap_similarity(cand_name, ap["visio_ap_name"])
-                if s > score:
-                    best_name, score = cand_name, s
-            if score > best_score:
-                best_score = score
-                best_visio = ap["visio_ap_name"]
-            if score < PAIR_MIN:
+    visio_index = _build_visio_hard_index(visio_aps)
+    with heartbeat("03", "03 matching catalog to Visio", 15):
+        for item in final_items:
+            dnac = item["dnac_ap_name"]
+            if not dnac:
                 continue
-            fit = 0
-            if vendor_aware:
-                fit = _catalog_vendor_fit(_visio_vendor_confirmed(ap), item)
-            rank = _contest_key(
-                best_name,
-                ap["visio_ap_name"],
-                score,
-                vendor_fit=fit,
-                lifecycle_clean=clean_flag,
-                lldp_present=1 if _item_has_lldp(item) else 0,
-                catalog_alive=1 if _item_up(item) else 0,
-            )
-            candidates.append((rank, item["_uid"], ap, score))
-        if best_score >= PAIR_MIN and best_visio:
-            print(
-                f"03 scoring {done}/{total}: {dnac} — closest Visio {best_visio} "
-                f"({round(best_score * 100)}%)",
-                flush=True,
-            )
-        else:
-            print(
-                f"03 scoring {done}/{total}: {dnac} — no Visio name close enough",
-                flush=True,
-            )
+            done += 1
+            clean_flag = _item_lifecycle_clean(item)
+            names = _item_names(item)
+            best_visio = ""
+            best_score = 0.0
+            # Only names that share a hard-pair key can score >= PAIR_MIN.
+            # Scores and contest order stay the same as a full scan.
+            for visio_i in _hard_pair_candidate_indices(names, visio_index):
+                ap = visio_aps[visio_i]
+                # Score against every recorded name of this AP (primary + per-source
+                # aliases); the strongest name evidence speaks for the row.
+                best_name, score = dnac, 0.0
+                for cand_name in names:
+                    s = ap_similarity(cand_name, ap["visio_ap_name"])
+                    if s > score:
+                        best_name, score = cand_name, s
+                if score > best_score:
+                    best_score = score
+                    best_visio = ap["visio_ap_name"]
+                if score < PAIR_MIN:
+                    continue
+                fit = 0
+                if vendor_aware:
+                    fit = _catalog_vendor_fit(_visio_vendor_confirmed(ap), item)
+                rank = _contest_key(
+                    best_name,
+                    ap["visio_ap_name"],
+                    score,
+                    vendor_fit=fit,
+                    lifecycle_clean=clean_flag,
+                    lldp_present=1 if _item_has_lldp(item) else 0,
+                    catalog_alive=1 if _item_up(item) else 0,
+                )
+                candidates.append((rank, item["_uid"], ap, score))
+            # Print every 50th row (and the last). Full per-row spam made the
+            # API log page look stuck and slowed the step.
+            if done == 1 or done % 50 == 0 or done == total:
+                if best_score >= PAIR_MIN and best_visio:
+                    print(
+                        f"03 scoring {done}/{total}: {dnac} — closest Visio {best_visio} "
+                        f"({round(best_score * 100)}%)",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        f"03 scoring {done}/{total}: {dnac} — no Visio name close enough",
+                        flush=True,
+                    )
+                _progress_emit(
+                    "03",
+                    f"scoring {done}/{total}",
+                    done=done,
+                    total=total,
+                )
+    print("03 exclusive 1:1 assignment", flush=True)
     candidates.sort(key=lambda row: row[0], reverse=True)
     paired: dict[int, tuple[dict, float]] = {}
     used_visio: set[str] = set()
@@ -2320,6 +2442,16 @@ def evaluate_soft_match(dnac_name: str, visio_name: str) -> dict | None:
     }
 
 
+def _soft_pair_ip(item: dict, ap: dict) -> bool:
+    """Soft name pair needs the same catalog IP and Visio IP."""
+    catalog_ip = _item_monitor_catalog_ip(item)
+    visio_ip = canonical_visio_ip(
+        clean(ap.get("visio_ip")), clean(ap.get("visio_ip_canon"))
+    )
+    visio_ip = normalize_ip(visio_ip) or normalize_ip(clean(ap.get("visio_ip")))
+    return bool(catalog_ip and visio_ip and catalog_ip == visio_ip)
+
+
 def _assign_soft_hints(
     visio_aps: list[dict],
     unpaired_items: list[dict],
@@ -2327,9 +2459,18 @@ def _assign_soft_hints(
     *,
     vendor_aware: bool = True,
 ) -> dict[int, dict]:
-    """Exclusive Path A soft hints for unpaired DNAC rows."""
+    """Exclusive Path A soft hints for unpaired DNAC rows.
+
+    A name near-miss is not enough. The catalog IP and the Visio IP must match.
+    """
     blocked = set(used_visio)
     free_visio = [ap for ap in visio_aps if ap["visio_key"] not in blocked]
+    # Path A requires the same AP#. Looking up that number cannot drop a soft hit.
+    free_by_ap_num: dict[str, list[dict]] = {}
+    for ap in free_visio:
+        num_key = _ap_num_index_key(parse_parts(ap.get("visio_ap_name") or "")["ap_num"])
+        if num_key:
+            free_by_ap_num.setdefault(num_key, []).append(ap)
 
     candidates: list[tuple[tuple, int, dict, dict]] = []
     for item in unpaired_items:
@@ -2337,7 +2478,19 @@ def _assign_soft_hints(
         if not dnac:
             continue
         names = _item_names(item)
-        for ap in free_visio:
+        seen_ap: set[int] = set()
+        soft_aps: list[dict] = []
+        for cand_name in names:
+            num_key = _ap_num_index_key(parse_parts(cand_name)["ap_num"])
+            if not num_key:
+                continue
+            for ap in free_by_ap_num.get(num_key, ()):
+                marker = id(ap)
+                if marker in seen_ap:
+                    continue
+                seen_ap.add(marker)
+                soft_aps.append(ap)
+        for ap in soft_aps:
             # Soft hints also respect per-source aliases: keep the best match
             # any recorded name of this AP achieves against the shape.
             info = None
@@ -2346,6 +2499,8 @@ def _assign_soft_hints(
                 if cand and (info is None or cand["score"] > info["score"]):
                     info = cand
             if not info:
+                continue
+            if not _soft_pair_ip(item, ap):
                 continue
             fit = 0
             if vendor_aware:
@@ -2575,6 +2730,8 @@ def compare_all_with_soft_ports(
         item for item in final_items
         if item["_uid"] not in assigned and item.get("dnac_ap_name")
     ]
+    # Phase 1 always marks same-IP name near-misses as Review [soft name pair].
+    # Phase 2 --soft decides whether step 04 writes those planned rows.
     soft_hints = _assign_soft_hints(
         visio_aps, unpaired_items, used_visio, vendor_aware=vendor_aware
     )
@@ -2783,8 +2940,8 @@ def compare_all_with_soft_ports(
                 action = "Soft near-miss found but nothing to recommend"
         else:
             reason = (
-                "AP not paired — no unused Visio soft Path A hit "
-                "(AP#+site-family+floor OK+(closet-family|related desc)). "
+                "AP not paired — no unused Visio soft name pair "
+                "(same AP IP, plus a name near-miss). "
                 "Hard pair still needs >=4/5."
             )
             action = "Leave unpaired or fix AP naming on Visio / DNAC"
@@ -2878,10 +3035,16 @@ def compare_all_with_soft_ports(
             "final_sheet": item["final_sheet"],
             "final_row": item["final_row"],
             "dnac_ap_name": dnac,
+            "DNAC_name": clean(item.get("DNAC_name") or ""),
+            "NCE_name": clean(item.get("NCE_name") or ""),
+            "LLDP_name": clean(item.get("LLDP_name") or ""),
             "ip": trusted_ip or item.get("ip") or "",
             "DNAC_ip": dnac_ip,
             "NCE_ip": nce_ip,
             "LLDP_ip": lldp_ip,
+            "DNAC_mac": normalize_mac(item.get("DNAC_mac") or ""),
+            "NCE_mac": normalize_mac(item.get("NCE_mac") or ""),
+            "LLDP_mac": normalize_mac(item.get("LLDP_mac") or ""),
             "trusted_ip": trusted_ip,
             "trusted_ip_source": trusted_ip_source,
             "visio_ip": visio_ip_val,
@@ -3061,6 +3224,7 @@ DETAIL_COLS = [
     "place_match",
     "description_note",
     "lldp_contradiction",
+    "source_identity_mismatch",
     "visio_inventory_delta",
     "prior_run_at",
     "catalog_delta",
@@ -3076,6 +3240,9 @@ DETAIL_COLS = [
     "final_sheet",
     "final_row",
     "dnac_ap_name",
+    "DNAC_name",
+    "NCE_name",
+    "LLDP_name",
     "ap_sources",
     "in_DNAC",
     "in_LLDP",
@@ -3131,6 +3298,9 @@ DETAIL_COLS = [
     "DNAC_ip",
     "NCE_ip",
     "LLDP_ip",
+    "DNAC_mac",
+    "NCE_mac",
+    "LLDP_mac",
     "trusted_ip",
     "trusted_ip_source",
     "port_status",
@@ -3467,14 +3637,32 @@ def self_check() -> int:
             "visio_key": B.normalize_name("CPA-COP/2F/CN-R1/AP1-Coal_Control"),
             "visio_port": "Gi1/0/46",
             "visio_switch": "",
+            "visio_ip": "10.251.36.117",
         },
     ]
-    items = [{"_uid": 1, "dnac_ap_name": "CPS-COP/2F/CN-R1/AP1-Coal_Plant", "dnac_port": ""}]
+    items = [
+        {
+            "_uid": 1,
+            "dnac_ap_name": "CPS-COP/2F/CN-R1/AP1-Coal_Plant",
+            "dnac_port": "",
+            "DNAC_ip": "10.251.36.117",
+        }
+    ]
     soft = _assign_soft_hints(visio, items, used_visio=set())
     assert 1 in soft and soft[1]["path"] == "A"
     rec = recommend_ap_for_soft(items[0]["dnac_ap_name"], soft[1]["ap"]["visio_ap_name"])
     assert rec.startswith(REC_AP_PREFIX), rec
-    print("Path A soft assign + AP recommend OK")
+    items_diff_ip = [
+        {
+            "_uid": 1,
+            "dnac_ap_name": "CPS-COP/2F/CN-R1/AP1-Coal_Plant",
+            "dnac_port": "",
+            "DNAC_ip": "10.251.36.118",
+        }
+    ]
+    soft_diff = _assign_soft_hints(visio, items_diff_ip, used_visio=set())
+    assert 1 not in soft_diff
+    print("Path A soft assign + same IP + AP recommend OK")
     return 0
 
 
@@ -3488,6 +3676,28 @@ def default_visio_vendor_xlsx() -> Path:
         if path.is_file():
             return path
     return ROOT / "Results" / "02b_Visio_AP_Vendor.xlsx"
+
+
+def _drawing_folder_warnings(visio_path: Path) -> list[str]:
+    """Read 02a notes that name a site folder with more than one unmarked drawing."""
+    if not visio_path.is_file():
+        return []
+    try:
+        wb = load_workbook(visio_path, read_only=True, data_only=True)
+    except Exception:
+        return []
+    try:
+        if "Read notes" not in wb.sheetnames:
+            return []
+        sheet = wb["Read notes"]
+        found: list[str] = []
+        for row in sheet.iter_rows(min_col=1, max_col=1, values_only=True):
+            text = str(row[0] or "").strip()
+            if "more than one unmarked drawing" in text.casefold():
+                found.append(text)
+        return found
+    finally:
+        wb.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -3573,6 +3783,7 @@ def main(argv: list[str] | None = None) -> int:
     visio_aps = B.load_visio_rows(visio_path, trust_soft_port_links=trust_soft)
     if trust_soft:
         print("  02a: trusting Soft port links sheet for Visio ports")
+    print("  Soft name pair: Review in step 03 when AP IP matches and the name is a near-miss")
     if vendor_aware and vendor_path and vendor_path.is_file():
         attach_visio_vendors(visio_aps, load_visio_vendor_rows(vendor_path))
     manifest_path = out_path.parent / "source_manifest.json"
@@ -3587,7 +3798,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     final_by_sheet = load_monitor_rows(monitor_path, export_policy=export_policy)
     result = compare_all_with_soft_ports(
-        visio_aps, final_by_sheet, vendor_aware=vendor_aware
+        visio_aps,
+        final_by_sheet,
+        vendor_aware=vendor_aware,
     )
     if manifest_path.is_file():
         try:
@@ -3612,6 +3825,7 @@ def main(argv: list[str] | None = None) -> int:
         if clean(ap.get("visio_ap_name") or "")
     }
     result["visio_file"] = str(visio_path)
+    result["drawing_folder_warnings"] = _drawing_folder_warnings(visio_path)
     result["final_file"] = str(monitor_path)
     result["monitor_file"] = str(monitor_path)
     result["vendor_aware"] = vendor_aware
