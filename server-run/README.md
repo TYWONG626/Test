@@ -7,7 +7,7 @@ Use 64-bit Python 3.10 or newer. DNAC, NCE, LLDP, and the Visio zip are not in t
 | Folder | What it is |
 |--------|------------|
 | `server` | The program. Start it here. |
-| `client` | Where you put the input files, and where you run `prepare_inputs.py`. |
+| `client` | Where you put the input files, and where you run `prepare_inputs.py`. This folder can be copied to another PC by itself. Keep `lib` and `data` with it. |
 
 If the Visio drawings are still `.vsd` as well as `.vsdx`, convert them with `convert_vsd_to_vsdx.py` in the parent folder before you zip the drawings. Long switch command lines in a JSON file are sliced with `JSON_Filter.py` in that same parent folder. Both are described in the main README.
 
@@ -28,13 +28,13 @@ On this PC open [http://127.0.0.1:8000/route/docs](http://127.0.0.1:8000/route/d
 
 Another computer on the same network opens `http://<server-pc-name>:8000/route/docs`. `<server-pc-name>` is the Windows name of the computer that started the server. Read that name from the `Other PCs` line in the server window. The client uses that name and the `/route` path. Leave the Wi-Fi address out of the client. If the other PC cannot open that page, allow port 8000 in Windows Firewall on the server PC.
 
-Download a finished zip before you restart. A restart clears every `job_id`. Start only one Apply for the same compare job. Collect DNAC, NCE, and LLDP on the same day when you can. Keep one current drawing in each site folder.
+Download a finished zip before you restart. A restart clears every `job_id`. Start only one Apply for the same compare job. Collect DNAC, NCE, and LLDP on the same day when you can. A site folder can keep extra drawings when they are other sites, `.vsd` copies, or files with no APs. Step 04 does not write a folder when two files both have APs, or a newer-looking file has no APs.
 
 To stop the server, click that window and press **Ctrl+C**.
 
 ## 2. Put the input files in client\inputs
 
-Open a second PowerShell window in `server-run\client`. Put your files in `inputs`. Keep the original file names. The name must show which source it is.
+Open a second PowerShell window in the client folder. On another PC, copy the whole client folder, including `lib` and `data`. Put your files in `inputs`. Keep the original file names. The name must show which source it is.
 
 | File | Name contains |
 |------|----------------|
