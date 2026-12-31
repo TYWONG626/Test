@@ -16,7 +16,7 @@ Dated copies are written to inputs\by_date. One folder per collection day, with 
 
 The docs page can upload the four files without call_api.py. To use the script, the server must already be running. YOUR_KEY is the API_KEY from the window that started the server. The key is not stored in call_api.py.
 
-Other PCs call http://<server-pc-name>:8000/route. Replace <server-pc-name> with the Windows name of the computer that started the server. On the server PC itself you can use http://127.0.0.1:8000/route. Pass that address on the command line. The default address inside call_api.py is only for the PC whose name is stored in that file.
+Other PCs call http://<server-pc-name>:8000/route. Replace <server-pc-name> with the Windows name of the computer that started the server. On the server PC itself use http://127.0.0.1:8000/route. That local address is the default in call_api.py. Pass --address when the server is on another PC.
 
   pip install requests
   python call_api.py --address http://<server-pc-name>:8000/route --key YOUR_KEY

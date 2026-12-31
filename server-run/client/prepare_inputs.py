@@ -211,6 +211,29 @@ def _publish_dnac(src: Path, day: date, folder: Path) -> Path:
     return dest
 
 
+def _lldp_named_switch_count(path: Path) -> tuple[int, int]:
+    from openpyxl import load_workbook
+
+    wb = load_workbook(path, read_only=True, data_only=True)
+    try:
+        if "Devices" not in wb.sheetnames:
+            return 0, 0
+        rows = wb["Devices"].iter_rows(values_only=True)
+        header = [str(cell or "").strip().lower() for cell in (next(rows, []) or [])]
+        if "switch_name" not in header:
+            return 0, 0
+        name_i = header.index("switch_name")
+        named = 0
+        total = 0
+        for row in rows:
+            total += 1
+            if name_i < len(row) and str(row[name_i] or "").strip():
+                named += 1
+        return named, total
+    finally:
+        wb.close()
+
+
 def _lldp_xlsx_meta(path: Path) -> tuple[date | None, str]:
     """Collection day and job id stored on the converted Devices sheet."""
     from openpyxl import load_workbook
@@ -406,6 +429,12 @@ def prepare(inputs: Path) -> Prepared:
             notes.append("LLDP JSON converted without a new DNAC/NCE file; switch names use the saved map and earlier exports.")
         archived = _convert_lldp_json(src, day, job, by_date / day.isoformat() / "LLDP", switch_map)
         notes.append(f"LLDP JSON {src.name} -> {archived.relative_to(inputs)}")
+        named, total = _lldp_named_switch_count(archived)
+        if total and named == 0:
+            notes.append(
+                "LLDP switch names are blank. Add a DNAC or NCE switch export, "
+                "or update data/LLDP/switch_ip_names.json, then run again."
+            )
     elif lldp_xlsx:
         src = lldp_xlsx
         day, job = _lldp_xlsx_meta(src)

@@ -43,7 +43,7 @@ except ImportError:
 
 
 # PC name + /route. The Wi-Fi address is not stored here.
-DEFAULT_ADDRESS = "http://WORKING:8000/route"
+DEFAULT_ADDRESS = "http://127.0.0.1:8000/route"
 DEFAULT_INPUTS = Path(__file__).resolve().parent / "inputs"
 
 
