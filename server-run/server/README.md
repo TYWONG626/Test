@@ -27,7 +27,7 @@ cd <folder-where-you-unzipped>
 | **01** | DNAC CSV + NCE (Excel or CSV) + LLDP Excel | `Results/01_AP_Source_Catalog.xlsx` | One AP catalog from controllers and wire view |
 | **02a** | `drawings/` (`.vsdx`) | `Results/02a_Visio_Inventory.xlsx` | AP names, ports, same-page IPs, icon pairing. A name plus an icon stays on Links even with a blank IP. The IP vote is the same on every site. A crowded page whose subnets are mixed in the same columns uses a stricter bar. A text box with the AP name, the port, and exactly one IP keeps that address |
 | **02b** | Same drawings | `Results/02b_Visio_AP_Vendor.xlsx` | Cisco vs Huawei hint from legend |
-| **03** | 01 + 02a + 02b | `Results/03_Catalog_vs_Visio_Compare.xlsx` and `Results/03b_AP_Record.xlsx` | Pair catalog vs Visio. Loads a no-port, no-IP Visio row when `ap_icon` is yes. **bucket** adds the missing-icon review on any action when `ap_icon` is no. 03b is the short AP record: name, IP, switch, port, MAC, status, vendors, Visio file, and Visio page. Split-out catalog rows stay out of 03b |
+| **03** | 01 + 02a + 02b | `Results/03_Catalog_vs_Visio_Compare.xlsx` and `Results/03b_AP_Record.xlsx` | Pair catalog vs Visio. Loads a no-port, no-IP Visio row when `ap_icon` is yes. **bucket** adds the missing-icon review on any action when `ap_icon` is no. 03b is the lookup record for every catalog row and every Visio-only AP, including split catalog rows |
 | **04** | 03 workbook + drawings | `work/CDN/Vn/` + `04_Visio_Update_Actions.xlsx` | Reads the 03 workbook (does not pair again). Copies drawings, then changes **text** where **03** and your flags allow |
 | **05** | 03 + 02a inventory + 04 edit log | Follow-up workbook under `Results/` | Finished vs still needs a person. Does not read the drawings again when 02a is on disk |
 
@@ -56,7 +56,7 @@ Other steps use the Python standard library only.
 
 ### Data and files
 
-- **Visio drawings** as **`.vsdx`** (preferred for 02a/04). Make the Visio zip neat before upload. Keep one current drawing in each site folder. Mark or remove `old`, `copy`, `version 1`, and other older files. Keep the site folder names tidy.
+- **Visio drawings** as **`.vsdx`** (preferred for 02a/04). Make the Visio zip neat before upload. A site folder can keep extra drawings when they are other sites, `.vsd` copies, or files with no APs. Step 04 does not write a folder when two files both have APs, or a newer-looking file has no APs. Mark or remove `old`, `copy`, `version 1`, and other older files. Keep the site folder names tidy.
 - Before step **04**, **close** `Results/03_Catalog_vs_Visio_Compare.xlsx` if it is open in Excel (otherwise compare may save under a timestamp name and apply can drop to zero rows).
 
 ### Step 04 safety (by design)
@@ -237,13 +237,13 @@ Useful sheets: **Summary** (bucket counts + **Controller export collection day**
 | **`migration_with`** | Twin AP name for swap rows |
 | **`migration_confidence`** | `firm` or `potential` on migration buckets |
 
-If DNAC, NCE, and LLDP on the same catalog row disagree on MAC, IP, or AP name, **bucket** is `Review [DNAC/NCE/LLDP identity differs]`. Case and separator differences, such as `Rm` / `rm` or `_` / `/`, stay accepted. Those Review rows keep `step_04_may_write=no`. Step **04** and step **05** do not modify them.
+If DNAC, NCE, and LLDP on the same catalog row disagree on MAC, IP, or AP name, **bucket** is `Check DNAC, NCE, and LLDP MAC, IP, and name`. Case and separator differences, such as `Rm` / `rm` or `_` / `/`, stay accepted. Those Review rows keep `step_04_may_write=no`. Step **04** and step **05** do not modify them.
 
-A shared IP alone does not join a catalog AP to a Visio shape. If the names are 4 of 5 close and the IP already matches, **03** can mark a name edit. A same-IP name near-miss stays `Review [soft name pair]` in step **03** so a person can review it after phase 1. If the names are too different to pair, and that catalog IP is already on a Visio-only shape, **bucket** is `Review [same IP — Visio name differs]`. The matching Visio or catalog name is in `same_ip_visio_name`. If two Visio shapes show the same IP, **03** writes the other AP name in `same_ip_visio_name`. Step **04** and step **05** do not add a second AP and do not rename that shape from the IP. ST1 and SWS stay the only site alias. This is the old migration site name. Some people still use the other site name. An Enable LLDP row can still get a firm IP write. The row stays on Needs a person for the missing uplink. If the AP is not on Visio, do not add it until the port is known. Why names any leftover Visio name, IP, or port.
+A shared IP alone does not join a catalog AP to a Visio shape. If the names are 4 of 5 close and the IP already matches, **03** can mark a name edit. A same-IP name near-miss stays `Check the soft name pair` in step **03** so a person can review it after phase 1. If the names are too different to pair, and that catalog IP is already on a Visio-only shape, **bucket** is `Check the Visio name on this shared IP`. The matching Visio or catalog name is in `same_ip_visio_name`. If two Visio shapes show the same IP, **03** writes the other AP name in `same_ip_visio_name`. Step **04** and step **05** do not add a second AP and do not rename that shape from the IP. ST1 and SWS stay the only site alias. This is the old migration site name. Some people still use the other site name. An Enable LLDP row can still get a firm IP write. The row stays on Needs a person for the missing uplink. If the AP is not on Visio, do not add it until the port is known. Why names any leftover Visio name, IP, or port.
 
 Step **04** writes the ready name, IP, and port text on a full drawing apply. Step **05** then compares the catalog with the Visio text after that write. **05** finishing does not prove that a messy folder or a new drawing method was read correctly. Company Wi-Fi or firewall access, and the live 24-hour keep wait, are still outside the completed checks. A server started from an older folder, such as `23_12__0145`, will not run this local code.
 
-**03 Pending**, **03 step_04_may_write**, **04 Modified**, and **05 Visio updated** are different counts. The 03 Summary prints Pending, ready, ready rows whose bucket is not Pending, and Pending rows that step 04 will not write. A Pending path-separator row on a weak Visio port link stays Pending with `step_04_may_write=no`. Step 05 asks a person to change that Visio name by hand. A `Review [soft name pair]` row needs the same AP IP and a name near-miss. Step **03** marks it `step_04_may_write=yes` with the recommended Visio text, and the row stays Review so a person can check it after phase 1. Phase 2 writes that row as a normal Visio update only when `soft` is true. Phase 2 `soft=false` leaves it for a person. Step 04 **All APs** includes the rows the 03 gate blocked.
+**03 Pending**, **03 step_04_may_write**, **04 Modified**, and **05 Visio updated** are different counts. The 03 Summary prints Pending, ready, ready rows whose bucket is not Pending, and Pending rows that step 04 will not write. A Pending path-separator row on a weak Visio port link stays Pending with `step_04_may_write=no`. Step 05 asks a person to change that Visio name by hand. A `Check the soft name pair` row needs the same AP IP and a name near-miss. Step **03** marks it `step_04_may_write=yes` with the recommended Visio text, and the row stays Review so a person can check it after phase 1. Phase 2 writes that row as a normal Visio update only when `soft` is true. Phase 2 `soft=false` leaves it for a person. Step 04 **All APs** includes the rows the 03 gate blocked.
 
 **03 is the authority for 04.** Close the **03** workbook before running **04**.
 
@@ -289,7 +289,7 @@ python scripts/04_update_visio_drawings.py --results-dir Results --cdn auto --vi
 
 - **Links** = certified AP↔port geometry (default for **03**).
 - **Soft port links** = likely port on drawing but not certified (`why_not_certified` on **02a**).
-- Default **03** does **not** treat soft ports as paired — buckets like **Review [soft port link]**.
+- Default **03** does **not** treat soft ports as paired. A same-IP name near-miss stays `Check the soft name pair`.
 - **`--soft`** on the pipeline (or **03** `--trust-soft-port-links`) promotes soft rows for compare/**04** when you accept the risk.
 
 ---
@@ -350,7 +350,7 @@ python scripts/04_update_visio_drawings.py --results-dir Results --cdn auto --vi
 |------|---------|
 | `--all-visio-bundles` | Scan every dated folder under `--drawings` |
 | `--soft` / `--soft-inventory` | 02a: keep 3/4 readiness rows on Links (already the default export) |
-| `--soft` / `--trust-soft-port-links` | 03: trust **Soft port links** as certified ports. Same-IP name near-misses still appear as `Review [soft name pair]` |
+| `--soft` / `--trust-soft-port-links` | 03: trust **Soft port links** as certified ports. Same-IP name near-misses still appear as `Check the soft name pair` |
 
 ### Step 04 / 05
 
@@ -462,8 +462,8 @@ Returns `202` with a `job_id`. Poll `GET /route/jobs/{id}` until `done`, then `G
 
 ### Review
 
-Open `03_Catalog_vs_Visio_Compare.xlsx`. The columns to look at:
-- `step_04_may_write` — `yes` means step 04 may edit this row for the categories you select, and only when the Visio port link is strong enough. A `Review [soft name pair]` row can also be `yes`: the AP IP matches, the name is a near-miss, and phase 1 plans the recommended Visio name, IP, or port. Phase 2 writes that text as a normal update only when `soft` is true.
+Open `03b_AP_Record.xlsx` to look up an AP. Open `03_Catalog_vs_Visio_Compare.xlsx`. The columns to look at:
+- `step_04_may_write` — `yes` means step 04 may edit this row for the categories you select, and only when the Visio port link is strong enough. A `Check the soft name pair` row can also be `yes`: the AP IP matches, the name is a near-miss, and phase 1 plans the recommended Visio name, IP, or port. Phase 2 writes that text as a normal update only when `soft` is true.
 - `visio_text_differs` — which fix types apply (`ap_name`, `ap_ip`, `ap_port`, `path_separators`).
 - `catalog_ap_name` / `catalog_port` — catalog name and neighbor port from DNAC, NCE, or LLDP.
 - `visio_ip_printed` — the AP IP printed in that Visio AP text, even if a later safety rule still withholds `visio_ip`.
@@ -515,5 +515,5 @@ Returns `202` with a new `job_id`. Poll until `done`, then download. The apply z
 - The compare job's folder stays until you delete it, or until `keep_for` runs out after the job finishes. Do not delete the compare job before the apply download has finished.
 - The pipeline runs as a subprocess with `cwd` set to a temp dir, so it never touches your real `data/` or `drawings/`.
 - Jobs are stored in memory; one server instance only. Restart loses in-flight jobs.
-- Apply writes ready rows on a site folder that 02a marked with more than one unmarked drawing. The 03 Summary still names that folder.
+- Step 04 writes a multi-drawing folder when the extra files are other sites, `.vsd` copies, or drawings with no APs. Step 04 does not write a folder when two files both have APs, or a newer-looking file has no APs. The 03 Summary names those folders.
 - A 02a page-review row keeps a blank Visio IP in 03 and 05 until a person checks the page. Step 05 Person action is Check Visio IP on the drawing.
