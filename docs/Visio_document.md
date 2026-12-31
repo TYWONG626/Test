@@ -26,9 +26,9 @@ Step 03 compares the catalog with the uploaded drawings. Step 05 compares that s
 | LLDP | Job JSON, or neighbors Excel | `lldp` after conversion to neighbors Excel |
 | Visio | Site drawings, zipped as `visio.zip` for `call_api.py` | `visio` |
 
-Put the files in `server-run\client\inputs`. Run `server-run\client\prepare_inputs.py` before the upload. The steps are in Process, Client PC. Upload the three files the script prints under `Using`. The docs page does not convert LLDP JSON.
+Put the files in the client `inputs` folder. Run `prepare_inputs.py` in that client folder before the upload. The client folder can sit on another PC by itself. Keep `lib` and `data` with it. The steps are in Process, Client PC. Upload the three files the script prints under `Using`. The docs page does not convert LLDP JSON.
 
-Convert `.vsd` to `.vsdx` before you zip the drawings. Make the Visio zip neat before upload. Keep one current drawing in each site folder. Mark or remove `old`, `copy`, `version 1`, and other older files. Keep the site folder names tidy. Mark an older file with `(old)`.
+Convert `.vsd` to `.vsdx` before you zip the drawings. Make the Visio zip neat before upload. A site folder can keep extra drawings when they are other sites, `.vsd` copies, or files with no APs. Mark or remove `old`, `copy`, `version 1`, and other older files. Keep the site folder names tidy. Mark an older file with `(old)`.
 
 ## Output
 
@@ -40,7 +40,7 @@ Phase 1 download, drawings unchanged:
 | `02a_Visio_Inventory.xlsx` | Name, port, and IP read from the drawings |
 | `02b_Visio_AP_Vendor.xlsx` | Cisco or Huawei from the drawing legend |
 | `03_Catalog_vs_Visio_Compare.xlsx` | Catalog paired to Visio. Open Summary, then filter All APs by `work_group`. Review this before phase 2 |
-| `03b_AP_Record.xlsx` | Short AP list for an urgent lookup. Columns are AP name, IP, switch, interface port, MAC, status, AP vendor, switch vendor, Information from, on Visio, Visio AP name, Visio file, and Visio page. Split-out catalog rows stay out of this file |
+| `03b_AP_Record.xlsx` | Lookup list for every catalog record and every Visio-only AP. Split catalog rows stay in this file. Use `mac` when two rows share one AP name. `job` is the 03 work. `record_status` is `ok`, `visio_only`, or the 01 identity class |
 | `source_manifest.json` | Source file name and export day |
 
 Phase 2 download adds `04_Visio_Update_Actions.xlsx`, `05_Visio_Followup_Report.xlsx`, `02a_Visio_Inventory_from_Vn.xlsx`, and only the `.vsdx` files that step 04 edited.
@@ -76,9 +76,9 @@ A restart clears every `job_id`. Download a finished zip before you restart. Sta
 
 ### Client PC
 
-1. Put the DNAC export, the NCE export, the LLDP file, and `visio.zip` in `server-run\client\inputs`, or in `inputs\inbox`. Keep the original file names. Convert `.vsd` to `.vsdx` before you zip the drawings.
+1. Put the DNAC export, the NCE export, the LLDP file, and `visio.zip` in the client `inputs` folder, or in `inputs\inbox`. Keep the original file names. Convert `.vsd` to `.vsdx` before you zip the drawings. On another PC, copy the whole client folder, including `lib` and `data`.
 
-2. Prepare the controller files with `server-run\client\prepare_inputs.py`. Open PowerShell in `server-run\client`:
+2. Prepare the controller files with `prepare_inputs.py`. Open PowerShell in the client folder:
 
 ```powershell
 python prepare_inputs.py
@@ -90,9 +90,9 @@ A second run on the same day replaces that day's file. If a later run adds only 
 
 3. Open the docs page. Click **Authorize** and paste the server key. Upload `visio.zip` and the three files printed by `prepare_inputs.py`. Start phase 1.
 
-4. When `status` is `done`, download the zip. Review `03_Catalog_vs_Visio_Compare.xlsx` before Apply. If Summary names a site folder with more than one unmarked drawing, review that folder. Apply still writes the ready rows on the drawings that were read.
+4. When `status` is `done`, download the zip. Open `03b_AP_Record.xlsx` to look up an AP. Open `03_Catalog_vs_Visio_Compare.xlsx` Summary. The Bucket table names the big bucket for each job. Then filter All APs by `work_group`, before Apply. If Summary names a site folder with more than one unmarked drawing, review that folder. Step 04 writes that folder when the extra files are other sites, `.vsd` copies, or drawings with no APs. Step 04 does not write that folder when two files both have APs, or a newer-looking file has no APs.
 
-5. Start phase 2. Choose the categories, and optionally one site. When that job is `done`, download the edited drawings and open the 05 **Needs a person** sheet.
+5. Start phase 2. Choose the categories, and optionally one site. When that job is `done`, download the edited drawings and open the 05 **Needs a person** sheet. Person action is the job. Why says why step 04 did not finish that AP, and what to change by hand.
 
 Collect DNAC, NCE, and LLDP on the same day when you can.
 
@@ -108,7 +108,7 @@ Collect DNAC, NCE, and LLDP on the same day when you can.
 | Raw LLDP JSON uploaded on the docs page | The server refuses the upload. Run `prepare_inputs.py` first |
 | Drawing left as `.vsd` | Text can still be read. The blank-icon check is unreliable |
 | Aspose convert without a license | The converted file can look empty |
-| Several unmarked `.vsdx` files in one site folder | Every unmarked file is read. `version 1` or `copy` is still read. The 03 Summary names that site folder. Apply still writes the ready rows on the drawings that were read |
+| Several unmarked `.vsdx` files in one site folder | Every unmarked file is read. `version 1` or `copy` is still read. The 03 Summary names that site folder. Step 04 writes the folder when the extra files are other sites, `.vsd` copies, or drawings with no APs. Step 04 does not write the folder when two files both have APs, or a newer-looking file has no APs |
 | Older file marked `old`, `archive`, `backup`, `decom`, `discom`, `obsolete`, or `outdated` | That path is skipped |
 | Several folders named `Visio D-M-YYYY` | Only the newest date is read |
 | Drawing method not seen in the current site set | A new site, or a page drawn in a way the current campuses do not use, can mismatch. The AP can stay unpaired, or the IP or port can be taken from another AP. A 02a page-review line withholds those thin IPs, and 03 keeps them blank for a hand check |
@@ -122,6 +122,7 @@ Collect DNAC, NCE, and LLDP on the same day when you can.
 | 03 column names | `catalog_ap_name` and `catalog_port` come from DNAC, NCE, or LLDP. `visio_text_differs` lists the Visio text that differs. `step_04_may_write=yes` means step 04 may write that row. A filled `visio_text_differs` with `step_04_may_write=no` stays for a person |
 | Printed AP IP | If one AP text contains that AP name and exactly one AP IP, 02a keeps that printed IP, including when the port came from a dotted box |
 | Source identity | If DNAC, NCE, and LLDP on one catalog row disagree on MAC, IP, or AP name, step 03 marks `Check DNAC, NCE, and LLDP MAC, IP, and name`. If step 01 kept two rows because MAC differs, 03 writes the relationship on `Source records not joined`. All APs still shows the NCE name, the LLDP name, and the Visio name. Pairing used the LLDP name when that name matches Visio. Case and separator differences stay accepted. Step 04 and step 05 do not modify those drawings |
+| Catalog only | If DNAC, NCE, or LLDP has an AP that Visio does not, 03 names the job. A reachable AP with a known port is `Add this AP on Visio`. A down AP is `Confirm this AP is down`. A live AP with no LLDP port is `Find the access switch first`. The AP can be missing from the drawing, removed from Visio while the catalog row stayed, or down for now |
 | Visio only | Step 01 is the controller and LLDP inventory. Step 02 is the drawing. If Visio has an AP that DNAC, NCE, and LLDP do not, 03 marks `Check this Visio AP on site`. If the AP died during a switch migration, mark or remove it on the drawing. If the AP is live, add it to DNAC or NCE |
 | LLDP day | Pairing and identity Review follow the names LLDP currently holds. If LLDP is older than DNAC and NCE, a later LLDP export can move a row from identity Review to a name edit, or from a pair to two unpaired rows |
 | Modify counts | 03 Pending, 03 step_04_may_write, 04 Modified, and 05 Visio updated are different counts. The 03, 04, and 05 Summaries print the split. A Pending row whose Visio port link is weak stays Pending, `step_04_may_write=no`, and 05 asks a person to change the Visio name by hand |
@@ -131,7 +132,7 @@ Collect DNAC, NCE, and LLDP on the same day when you can.
 | Company network and 24-hour wait | Company Wi-Fi or firewall access, and the live 24-hour keep wait, are still outside the completed checks |
 | Server folder | A server started from an older folder, such as `23_12__0145`, will not run this local code |
 
-When a site folder still has more than one unmarked drawing, the 03 IP or port is not on the current page, or the drawing method is new for this site set, review that site. Mark or remove the older files when you can. Apply still writes the ready rows on the drawings that were read. A page-review IP stays blank until a person checks the drawing, unless that AP text already printed the AP name and exactly one AP IP.
+When a site folder still has more than one unmarked drawing, the 03 IP or port is not on the current page, or the drawing method is new for this site set, review that site. Mark or remove the older files when you can. Step 04 writes a multi-drawing folder when the extra files are other sites, `.vsd` copies, or drawings with no APs. Step 04 does not write a folder when two files both have APs, or a newer-looking file has no APs. A page-review IP stays blank until a person checks the drawing, unless that AP text already printed the AP name and exactly one AP IP.
 
 ## Additional readings
 
@@ -169,7 +170,7 @@ Save `job_id` from the 202 body. Poll until `status` is `done`, then download.
 | `dnac` | Yes | DNAC CSV or Excel |
 | `nce` | Yes | NCE CSV or Excel |
 | `lldp` | Yes | LLDP neighbors Excel |
-| `soft` | No | Blank or `true`: trust soft port links. Same-IP name near-misses still appear in 03 as `Review [soft name pair]`. `false`: do not trust soft port links. Phase 2 `soft` decides whether those planned rows are written |
+| `soft` | No | Blank or `true`: trust soft port links. Same-IP name near-misses still appear in 03 as `Check the soft name pair`. `false`: do not trust soft port links. Phase 2 `soft` decides whether those planned rows are written |
 | `allow_mixed` | No | Blank or `true`: mixed export days allowed. `false`: the three exports must share one day |
 | `keep_for` | No | Whole number. Blank keeps the files until DELETE |
 | `keep_unit` | When `keep_for` is set | `days` or `hours` |
