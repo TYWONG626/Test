@@ -192,7 +192,7 @@ async def run_to_compare(
     ),
     soft: Optional[str] = Form(
         None,
-        description="Leave blank or type true. Soft port links stay trusted. Same-IP name near-misses still appear in 03 as Review [soft name pair]. Type false only when you do not want soft port links trusted.",
+        description="Leave blank or type true. Soft port links stay trusted. Same-IP name near-misses still appear in 03 as Check the soft name pair. Type false only when you do not want soft port links trusted.",
     ),
     allow_mixed: Optional[str] = Form(
         None,

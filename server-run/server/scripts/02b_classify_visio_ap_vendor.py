@@ -28,6 +28,8 @@ def main(argv=None) -> int:
     )
     args = parser.parse_args(argv)
     folder, out = Path(args.folder), Path(args.out)
+    if not out.is_absolute():
+        out = (Path.cwd() / out).resolve()
     lib = ROOT / "lib"
     if str(lib) not in sys.path:
         sys.path.insert(0, str(lib))

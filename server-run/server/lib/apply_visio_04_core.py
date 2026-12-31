@@ -70,6 +70,8 @@ HEADER_FONT = Font(bold=True, color="FFFFFF")
 _FILE_FILTER = ""
 _SITE_FILTERS: frozenset[str] = frozenset()
 _SITE_EXCLUDES: frozenset[str] = frozenset()
+_SKIP_WRITE_FILES: list[str] = []
+_HOLD_FOLDERS: list[str] = []
 _WITH_STANDARDIZE = False
 _FIX_CATEGORIES: set[str] = set()
 _COMPARE_XLSX_FOR_03: Path | None = None
@@ -389,11 +391,32 @@ def write_actions_workbook_simple(
     ws["A18"].font = BOLD
     ws["A19"] = "1. Spot-check Modified in Visio."
     ws["A20"] = "2. Review Not modified for human decisions."
-    ws["A21"] = "3. Run step 05 for spacing / incomplete labels / add-to-map / LLDP."
+    ws["A21"] = "3. Open 05 Needs a person. Person action is the job. Why says why a row was not finished."
 
     ws["A23"] = "Notes"
     ws["A23"].font = BOLD
-    for i, note in enumerate(meta.get("notes") or [], start=24):
+    notes = list(meta.get("notes") or [])
+    compare = Path(str(meta.get("compare_xlsx") or ""))
+    visio_xlsx = compare.parent / "02a_Visio_Inventory.xlsx" if compare.name else Path()
+    if visio_xlsx.is_file():
+        try:
+            from visio_site_scope import drawing_write_plan_from_02a
+
+            plan = drawing_write_plan_from_02a(visio_xlsx)
+            holds = list(plan.get("hold_folders") or [])
+            skips = [Path(item).name for item in (plan.get("skip_files") or [])]
+            if holds:
+                notes.append(
+                    "Step 04 did not write these site folders because the current AP drawing is still unclear: "
+                    + ", ".join(holds)
+                )
+            if skips:
+                notes.append(
+                    "Step 04 left these no-AP drawings unchanged: " + ", ".join(skips)
+                )
+        except Exception:
+            pass
+    for i, note in enumerate(notes, start=24):
         ws.cell(i, 1, note)
     ws.column_dimensions["A"].width = 88
     ws.column_dimensions["B"].width = 14
@@ -439,11 +462,17 @@ def write_actions_workbook_simple(
 
 
 def main(argv: list[str] | None = None) -> int:
-    global _FILE_FILTER, _SITE_FILTERS, _SITE_EXCLUDES, _WITH_STANDARDIZE, _FIX_CATEGORIES, _COMPARE_XLSX_FOR_03
+    global _FILE_FILTER, _SITE_FILTERS, _SITE_EXCLUDES, _SKIP_WRITE_FILES, _HOLD_FOLDERS, _WITH_STANDARDIZE, _FIX_CATEGORIES, _COMPARE_XLSX_FOR_03
 
     from visio_site_scope import (
+        apply_hold_site_scope,
+        drawing_write_plan_from_02a,
+        hold_skip_reason,
         peel_site_shorthand_flags,
         resolve_site_scope,
+        row_matches_sites,
+        row_on_hold_folder,
+        row_on_skip_write_file,
     )
 
     raw_argv = list(argv) if argv is not None else sys.argv[1:]
@@ -562,6 +591,23 @@ def main(argv: list[str] | None = None) -> int:
     visio_xlsx = results_dir / "02a_Visio_Inventory.xlsx"
     if not visio_xlsx.is_file():
         visio_xlsx = ROOT / "output" / "02a_Visio_Inventory.xlsx"
+    write_plan = drawing_write_plan_from_02a(visio_xlsx)
+    hold_folders = list(write_plan.get("hold_folders") or [])
+    _HOLD_FOLDERS = list(hold_folders)
+    _SKIP_WRITE_FILES = list(write_plan.get("skip_files") or [])
+    _SITE_EXCLUDES = apply_hold_site_scope(_SITE_FILTERS, _SITE_EXCLUDES, hold_folders)
+    if hold_folders:
+        print(
+            "04 hold: step 04 will not write these site folders because the current "
+            "AP drawing is still unclear: " + ", ".join(hold_folders),
+            flush=True,
+        )
+    if _SKIP_WRITE_FILES:
+        shown = ", ".join(Path(item).name for item in _SKIP_WRITE_FILES)
+        print(
+            "04 skip: step 04 will leave these no-AP drawings unchanged: " + shown,
+            flush=True,
+        )
 
     import apply_visio_core as av
 
@@ -656,11 +702,62 @@ def main(argv: list[str] | None = None) -> int:
                 "pass --ap-name / --ap-ip / --ap-port / --path-separators to apply",
             )
         if _FILE_FILTER:
-            buckets["apply"] = filter_apply_by_file(buckets["apply"], _FILE_FILTER)
+            kept = []
+            skipped = list(buckets.get("skipped") or [])
+            for row in buckets.get("apply") or []:
+                if filter_apply_by_file([row], _FILE_FILTER):
+                    kept.append(row)
+                else:
+                    skipped.append(_skip_msg(row, "outside the selected drawing file"))
+            buckets["apply"] = kept
+            buckets["skipped"] = skipped
         if _SITE_FILTERS or _SITE_EXCLUDES:
-            buckets["apply"] = filter_apply_by_sites(
-                buckets["apply"], _SITE_FILTERS, _SITE_EXCLUDES
-            )
+            kept = []
+            skipped = list(buckets.get("skipped") or [])
+            for row in buckets.get("apply") or []:
+                hold = row_on_hold_folder(row, _HOLD_FOLDERS)
+                in_scope = True
+                if hold:
+                    in_scope = False
+                if _SITE_FILTERS and not row_matches_sites(row, _SITE_FILTERS):
+                    in_scope = False
+                if _SITE_EXCLUDES and row_matches_sites(row, _SITE_EXCLUDES):
+                    in_scope = False
+                if in_scope:
+                    kept.append(row)
+                elif hold:
+                    skipped.append(_skip_msg(row, hold_skip_reason(hold)))
+                elif _SITE_FILTERS:
+                    skipped.append(_skip_msg(row, "outside the selected site folder"))
+                else:
+                    skipped.append(_skip_msg(row, "site folder skipped"))
+            buckets["apply"] = kept
+            buckets["skipped"] = skipped
+        if _SKIP_WRITE_FILES:
+            kept = []
+            skipped = list(buckets.get("skipped") or [])
+            for row in buckets.get("apply") or []:
+                if row_on_skip_write_file(row, _SKIP_WRITE_FILES):
+                    skipped.append(
+                        _skip_msg(
+                            row,
+                            "this drawing has no APs; step 04 left it unchanged",
+                        )
+                    )
+                else:
+                    kept.append(row)
+            buckets["apply"] = kept
+            buckets["skipped"] = skipped
+        if _HOLD_FOLDERS:
+            held = []
+            for row in buckets.get("skipped") or []:
+                hold = row_on_hold_folder(row, _HOLD_FOLDERS)
+                reason = str(row.get("skip_reason") or "")
+                if hold and "left it unchanged" not in reason:
+                    held.append(_skip_msg(row, hold_skip_reason(hold)))
+                else:
+                    held.append(row)
+            buckets["skipped"] = held
         return buckets
 
     av.classify_for_correct = classify_wrapped

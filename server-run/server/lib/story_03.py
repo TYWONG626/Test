@@ -2168,24 +2168,36 @@ def _prior_run_label(folder: Path) -> str:
     return folder.as_posix()
 
 
+def _mac_key(value: str) -> str:
+    return re.sub(r"[^0-9a-f]", "", _c(value).casefold())
+
+
 def _compare_row_key(row: dict) -> str:
-    """Stable per catalog identity — not dnac name alone (migration old/new share names)."""
+    """Stable per catalog identity. Name plus MAC keeps split rows apart."""
     dnac = normalize_name(_c(row.get("dnac_ap_name")))
     visio = normalize_name(
         _c(row.get("visio_ap_name") or row.get("nearest_visio_ap_name"))
     )
-    final_row = _c(row.get("final_row"))
-    if final_row and dnac:
-        return f"{dnac}#r{final_row}"
+    mac = _mac_key(
+        row.get("DNAC_mac")
+        or row.get("trusted_mac")
+        or row.get("mac")
+        or row.get("NCE_mac")
+        or row.get("LLDP_mac")
+        or ""
+    )
     if not dnac:
         dnac = visio
     if not dnac:
         return ""
+    if mac:
+        return f"{dnac}|m:{mac}"
+    ip = _c(row.get("trusted_ip") or row.get("visio_ip"))
+    if ip:
+        return f"{dnac}|i:{ip}"
     reach = classify_reach_state(_status_text(row)) or "unknown"
-    if visio:
-        if visio != dnac:
-            return f"{dnac}|v:{visio}"
-        return f"{dnac}|v:{visio}|{reach}"
+    if visio and visio != dnac:
+        return f"{dnac}|v:{visio}"
     return f"{dnac}|{reach}"
 
 
@@ -2270,12 +2282,21 @@ def _read_prior_index_from_workbook(xlsx: Path) -> dict[str, dict]:
         "story_bucket",
         "bucket",
         "final_row",
+        "DNAC_mac",
+        "NCE_mac",
+        "LLDP_mac",
+        "trusted_mac",
+        "mac",
     )
     index: dict[str, dict] = {}
     for row in ws.iter_rows(min_row=header_row + 1, values_only=True):
         if not row or not any(row):
             continue
         rec = {name: cell(row, name) for name in track}
+        if not rec.get("dnac_ap_name"):
+            rec["dnac_ap_name"] = cell(row, "catalog_ap_name")
+        if not rec.get("dnac_ap_name"):
+            continue
         if not rec.get("story_bucket"):
             rec["story_bucket"] = rec.get("bucket") or ""
         key = _compare_row_key(rec)

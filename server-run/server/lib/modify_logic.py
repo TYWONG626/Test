@@ -2831,6 +2831,15 @@ def _pick_best_cdn_path(paths: list[Path]) -> Path | None:
     return sorted(files, key=_cdn_path_rank)[0]
 
 
+def _drawings_relative(source_file: str) -> Path | None:
+    """Return the path after the last drawings folder, for moved or temp inventories."""
+    parts = Path(source_file or "").parts
+    for index in range(len(parts) - 1, -1, -1):
+        if parts[index].casefold() == "drawings" and index + 1 < len(parts):
+            return Path(*parts[index + 1 :])
+    return None
+
+
 def resolve_under_cdn(source_file: str, cdn_root: Path, prod_roots: list[Path]) -> Path:
     """Map a Links source_file path onto cdn_root (CDN_TEST), preserving relative path."""
     src = Path(source_file)
@@ -2843,6 +2852,12 @@ def resolve_under_cdn(source_file: str, cdn_root: Path, prod_roots: list[Path]) 
                 return candidate
         except ValueError:
             continue
+    # 1b) Inventory copied from another machine or a temp API job still names drawings\
+    rel = _drawings_relative(source_file)
+    if rel is not None:
+        candidate = cdn_root / rel
+        if candidate.is_file():
+            return candidate
     # 2) Filename search under cdn_root (handles ST1\ST1 - LAN.vsdx vs flat ST1 - LAN.vsdx,
     #    and multiple hits like …\old\… by preferring the live copy)
     if cdn_root.exists() and src.name:
@@ -2855,6 +2870,8 @@ def resolve_under_cdn(source_file: str, cdn_root: Path, prod_roots: list[Path]) 
             return cdn_root / src.relative_to(root)
         except ValueError:
             continue
+    if rel is not None:
+        return cdn_root / rel
     return cdn_root / src.name
 
 
@@ -2862,6 +2879,12 @@ def _locate_source_file(raw: str, prod_roots: list[Path]) -> Path | None:
     src = Path(raw or "")
     if src.is_file():
         return src
+    rel = _drawings_relative(raw)
+    if rel is not None:
+        for root in prod_roots:
+            candidate = root / rel
+            if candidate.is_file():
+                return candidate
     name = src.name
     if not name:
         return None

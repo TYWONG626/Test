@@ -177,7 +177,15 @@ def _load_module(path: Path, name: str):
 
 
 def _abs(path: Path) -> Path:
-    return path if path.is_absolute() else (HERE / path)
+    if path.is_absolute():
+        return path
+    cwd_path = (Path.cwd() / path).resolve()
+    if cwd_path.exists():
+        return cwd_path
+    root_path = (ROOT / path).resolve()
+    if root_path.exists():
+        return root_path
+    return (HERE / path).resolve()
 
 
 def next_cdn_version_dir(versions_root: Path = CDN_VERSIONS_ROOT) -> Path:

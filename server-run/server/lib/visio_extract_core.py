@@ -10867,8 +10867,7 @@ def current_drawings(folder: Path) -> tuple[list[Path], list[str]]:
                 except ValueError:
                     shown = directory
                 notes.append(
-                    f"{shown}: more than one unmarked drawing ({len(vsdx)} files). "
-                    "Apply still writes the ready rows on the drawings that were read."
+                    f"{shown}: more than one unmarked drawing ({len(vsdx)} files)."
                 )
             if vsd:
                 notes.append(f"{directory.name}: skipped {len(vsd)} older .vsd copy file(s)")
@@ -12634,9 +12633,21 @@ def write_workbook(
         if saved is None:
             raise
         print(f"Excel is open, so this run was saved as {saved}")
+        try:
+            from visio_site_scope import rewrite_02a_write_plan_notes
+
+            rewrite_02a_write_plan_notes(saved)
+        except Exception as exc:
+            print(f"02a write-plan notes were not updated: {exc}", flush=True)
         return saved
     finally:
         stop_save.set()
+    try:
+        from visio_site_scope import rewrite_02a_write_plan_notes
+
+        rewrite_02a_write_plan_notes(xlsx_path)
+    except Exception as exc:
+        print(f"02a write-plan notes were not updated: {exc}", flush=True)
     return xlsx_path
 
 

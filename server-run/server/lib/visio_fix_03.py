@@ -688,12 +688,13 @@ def apply_visio_fix_plan(result: dict) -> dict:
     result["visio_fix_type_counts"] = by_type
 
     story_health: dict[str, dict[str, int]] = {}
-    for row in pool:
-        if not row.get("paired"):
+    for row in pool + visio_only:
+        has_visio = bool(_c(row.get("visio_ap_name")))
+        if not row.get("paired") and not _is_soft_name_pair(row) and not has_visio:
             continue
         story = _c(row.get("story_bucket") or row.get("bucket")) or "Other"
         bucket = story_health.setdefault(story, {"ok": 0, "problem": 0})
-        if _c(row.get("visio_problem_types")):
+        if _c(row.get("visio_problem_types")) or _c(row.get("visio_text_differs")):
             bucket["problem"] += 1
         else:
             bucket["ok"] += 1

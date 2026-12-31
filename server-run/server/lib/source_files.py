@@ -104,8 +104,11 @@ def source_upload_error(dnac: Path, nce: Path, lldp: Path) -> str:
         ("NCE", nce, {".csv", ".xlsx", ".xlsm"}),
         ("LLDP", lldp, {".xlsx", ".xlsm"}),
     ):
-        if not path.is_file():
+        if path is None or not Path(path).is_file():
             return f"{label} file is missing."
+        path = Path(path)
+        if path.stat().st_size <= 0:
+            return f"{label} file is empty: {path.name}"
         if path.suffix.casefold() not in allowed:
             return f"{label} file type is not accepted: {path.name}"
 

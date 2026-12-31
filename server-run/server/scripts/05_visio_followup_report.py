@@ -5661,6 +5661,12 @@ def _row_from(
         "Paired record — All APs row": "",
         "Visio page": page,
         "Visio file": filename,
+        "_visio_source_file": _s(
+            (align or {}).get("visio_source_file")
+            or (align or {}).get("source_file")
+            or filename
+        ),
+        "_suggested_visio_site": _s((align or {}).get("suggested_visio_site")),
         "Detail reasons": _format_detail_reasons(issues),
         "_issue_codes": list(issues),
         "_story_bucket": _s(
@@ -6865,17 +6871,9 @@ def build_report(
         if not row["_visio_owner"]:
             _strip_visio_from_row(row)
         decided[key] = row
+        if n_keys and (n_key == 1 or n_key % 200 == 0 or n_key == n_keys):
+            print(f"05 report {n_key}/{n_keys}", flush=True)
         if n_keys and (n_key == 1 or n_key % 50 == 0 or n_key == n_keys):
-            shown = (
-                _s(row.get("Catalog AP name"))
-                or _s(row.get("Visio name before"))
-                or _s(row.get("Visio name after"))
-                or "(no name)"
-            )
-            print(
-                f"05 report {n_key}/{n_keys} {shown} — {_s(row.get('Status')) or 'Needs a person'}",
-                flush=True,
-            )
             _progress_emit(
                 "05",
                 f"report rows {n_key}/{n_keys}",
@@ -10019,7 +10017,9 @@ def _why_reason(row: dict) -> str:
             )
         leftover = _leftover_visio_bits(row)
         if leftover:
-            why = f"{why} {' '.join(leftover)} Step 04 did not finish every Visio text difference."
+            why = f"{why} {' '.join(leftover)}"
+            if not _row_on_hold_site(row):
+                why = f"{why} Step 04 did not finish every Visio text difference."
         if "missing ap icon" in story.casefold():
             why += (
                 " This Visio name has no AP icon. "
@@ -10069,8 +10069,9 @@ def _why_reason(row: dict) -> str:
             pair = f"Visio {visio_name} and catalog {other} share one IP."
         else:
             pair = "The catalog IP is already on Visio under a different name."
+        side = "This row is the catalog AP." if catalog_name else "This row is the Visio AP."
         return (
-            f"{pair} Pairing uses the AP name. "
+            f"{pair} {side} Pairing uses the AP name. "
             "Same IP does not join the rows or rewrite the IP. Do not add a second AP."
         )
     if story.startswith("Review [status split") or story.startswith("Check the up or down"):
@@ -10103,6 +10104,57 @@ def _why_reason(row: dict) -> str:
     return _person_action(row)
 
 
+_HOLD_SITE_FOLDERS: list[str] | None = None
+
+
+def _hold_site_folders() -> list[str]:
+    global _HOLD_SITE_FOLDERS
+    if _HOLD_SITE_FOLDERS is not None:
+        return _HOLD_SITE_FOLDERS
+    try:
+        from visio_site_scope import hold_site_folders_from_02a
+    except ImportError:
+        _HOLD_SITE_FOLDERS = []
+        return _HOLD_SITE_FOLDERS
+    results = Path(__file__).resolve().parent.parent / "Results"
+    _HOLD_SITE_FOLDERS = hold_site_folders_from_02a(results / "02a_Visio_Inventory.xlsx")
+    return _HOLD_SITE_FOLDERS
+
+
+def _set_hold_site_folders(results_dir: Path) -> None:
+    global _HOLD_SITE_FOLDERS
+    try:
+        from visio_site_scope import hold_site_folders_from_02a
+    except ImportError:
+        _HOLD_SITE_FOLDERS = []
+        return
+    _HOLD_SITE_FOLDERS = hold_site_folders_from_02a(Path(results_dir) / "02a_Visio_Inventory.xlsx")
+
+
+def _row_on_hold_site(row: dict) -> str:
+    path = _s(
+        row.get("_visio_source_file")
+        or row.get("visio_source_file")
+        or row.get("source_file")
+        or row.get("Visio file")
+    )
+    site = _s(row.get("_suggested_visio_site") or row.get("suggested_visio_site"))
+    name = _s(row.get("Catalog AP name") or row.get("catalog_ap_name") or row.get("dnac_ap_name"))
+    folded = path.replace("/", "\\").casefold()
+    folded_name = name.replace("\\", "/").casefold()
+    for folder in _hold_site_folders():
+        token = folder.replace("/", "\\").casefold()
+        if not token:
+            continue
+        if folded and token in folded:
+            return folder
+        if site and site.replace("/", "\\").casefold() == token:
+            return folder
+        if folded_name == token or folded_name.startswith((token + "/", token + "_", token + "-")):
+            return folder
+    return ""
+
+
 def _why_text(row: dict) -> str:
     result = _short_result(row)
     note = _export_note(row)
@@ -10120,13 +10172,27 @@ def _why_text(row: dict) -> str:
             base = "Visio text now matches the catalog."
         return f"{base} {note}".strip()
     reason = _why_reason(row)
+    hold = _row_on_hold_site(row)
+    if hold:
+        reason = reason.replace(" Step 04 did not finish every Visio text difference.", "")
+        if "Step 04 did not write this AP" not in reason:
+            reason = (
+                f"Site folder {hold} still has more than one current AP drawing, "
+                "or a newer-looking file has no APs. "
+                "Step 04 did not write this AP. Mark or remove the older drawing, then run phase 1 again. "
+                f"{reason}"
+            ).strip()
     kept = _write_kept_note(row)
     if kept and kept not in reason:
         reason = f"{kept} {reason}".strip()
     leftover = [bit for bit in _leftover_visio_bits(row) if bit not in reason]
     if leftover:
         reason = f"{reason} {' '.join(leftover)}".strip()
-        if _is_lldp_story(_story_bucket(row)) and "did not finish every Visio text difference" not in reason:
+        if (
+            not hold
+            and _is_lldp_story(_story_bucket(row))
+            and "did not finish every Visio text difference" not in reason
+        ):
             reason = f"{reason} Step 04 did not finish every Visio text difference."
     if "missing ap icon" in _story_bucket(row).casefold() and "no AP icon" not in reason:
         reason = (
@@ -10223,7 +10289,9 @@ def _ap_status_cells(row: dict) -> dict:
 
 def _short_fact_row(row: dict) -> dict:
     item = {
-        "Catalog AP name": _s(row.get("Catalog AP name")),
+        "Catalog AP name": _s(row.get("Catalog AP name"))
+        or _s(row.get("Visio name before"))
+        or _s(row.get("Visio name after")),
         "Visio name before": _s(row.get("Visio name before")),
         "Visio name after": _s(row.get("Visio name after")),
         "Port before": _s(row.get("Interface port before")),
@@ -10357,15 +10425,17 @@ def _write_short_summary(ws, *, report: dict, missing: list, meta: dict | None =
         ws.merge_cells(start_row=next_row, start_column=2, end_row=next_row, end_column=3)
         ws.row_dimensions[next_row].height = 36
         next_row += 1
-        ws.cell(next_row, 1, "Drawings").font = s05.BOLD
-        cell = ws.cell(
-            next_row,
-            2,
-            "Keep one current drawing in each site folder. Mark or remove older copies before you zip.",
-        )
-        cell.alignment = WRAP
-        ws.merge_cells(start_row=next_row, start_column=2, end_row=next_row, end_column=3)
-        next_row += 2
+    ws.cell(next_row, 1, "Drawings").font = s05.BOLD
+    cell = ws.cell(
+        next_row,
+        2,
+        "A site folder can keep extra drawings when they are other sites, .vsd copies, or files with no APs. "
+        "Mark or remove older copies. Step 04 does not write a folder when two files both have APs, "
+        "or a newer-looking file has no APs.",
+    )
+    cell.alignment = WRAP
+    ws.merge_cells(start_row=next_row, start_column=2, end_row=next_row, end_column=3)
+    next_row += 2
     if missing:
         ws.cell(next_row, 1, "Missing names").font = s05.BOLD
         for i, name in enumerate(missing, next_row + 1):
@@ -10611,6 +10681,7 @@ def main(argv=None) -> int:
     if not results_dir.is_absolute():
         results_dir = (HERE / results_dir).resolve()
     results_dir.mkdir(parents=True, exist_ok=True)
+    _set_hold_site_folders(results_dir)
 
     catalog = results_dir / "01_AP_Source_Catalog.xlsx"
     if not catalog.is_file():

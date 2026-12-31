@@ -2070,20 +2070,10 @@ def _assign_ap_pairs(
                     catalog_alive=1 if _item_up(item) else 0,
                 )
                 candidates.append((rank, item["_uid"], ap, score))
-            # Print every 50th row (and the last). Full per-row spam made the
-            # API log page look stuck and slowed the step.
+            # Console stays short. The API progress line still moves every 50 rows.
+            if done == 1 or done % 200 == 0 or done == total:
+                print(f"03 scoring {done}/{total}", flush=True)
             if done == 1 or done % 50 == 0 or done == total:
-                if best_score >= PAIR_MIN and best_visio:
-                    print(
-                        f"03 scoring {done}/{total}: {dnac} — closest Visio {best_visio} "
-                        f"({round(best_score * 100)}%)",
-                        flush=True,
-                    )
-                else:
-                    print(
-                        f"03 scoring {done}/{total}: {dnac} — no Visio name close enough",
-                        flush=True,
-                    )
                 _progress_emit(
                     "03",
                     f"scoring {done}/{total}",
@@ -2730,7 +2720,7 @@ def compare_all_with_soft_ports(
         item for item in final_items
         if item["_uid"] not in assigned and item.get("dnac_ap_name")
     ]
-    # Phase 1 always marks same-IP name near-misses as Review [soft name pair].
+    # Phase 1 always marks same-IP name near-misses as Check the soft name pair.
     # Phase 2 --soft decides whether step 04 writes those planned rows.
     soft_hints = _assign_soft_hints(
         visio_aps, unpaired_items, used_visio, vendor_aware=vendor_aware
@@ -3025,11 +3015,15 @@ def compare_all_with_soft_ports(
                 decision += f" path {soft_path}"
         else:
             decision = "not paired"
-        print(
-            f"03 comparing {decision_index}/{decision_total}: {catalog_name} — "
-            f"{decision}. {action}",
-            flush=True,
-        )
+        if (
+            decision_index == 1
+            or decision_index == decision_total
+            or decision_index % 200 == 0
+        ):
+            print(
+                f"03 comparing {decision_index}/{decision_total}",
+                flush=True,
+            )
         row = {
             "match": match,
             "final_sheet": item["final_sheet"],
@@ -3679,9 +3673,21 @@ def default_visio_vendor_xlsx() -> Path:
 
 
 def _drawing_folder_warnings(visio_path: Path) -> list[str]:
-    """Read 02a notes that name a site folder with more than one unmarked drawing."""
+    """Name multi-drawing folders and say whether step 04 can write them."""
     if not visio_path.is_file():
         return []
+    try:
+        from visio_site_scope import drawing_write_plan_from_02a
+    except ImportError:
+        drawing_write_plan_from_02a = None  # type: ignore
+    if drawing_write_plan_from_02a is not None:
+        notes = [
+            str(item).strip()
+            for item in (drawing_write_plan_from_02a(visio_path).get("notes") or [])
+            if str(item).strip()
+        ]
+        if notes:
+            return notes
     try:
         wb = load_workbook(visio_path, read_only=True, data_only=True)
     except Exception:

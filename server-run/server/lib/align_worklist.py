@@ -516,7 +516,7 @@ def classify_row(row: dict, *, placement_index: dict | None = None) -> dict:
         if rec_ap or rec_port:
             bucket = "VISIO_GLUE_REVIEW"
             human = (
-                "Review [soft name pair] — phase 1 plans the Visio text change; "
+                "Check the soft name pair — phase 1 plans the Visio text change; "
                 "phase 2 writes it when soft is true"
             )
         elif not uplink and alive is True:
@@ -528,7 +528,7 @@ def classify_row(row: dict, *, placement_index: dict | None = None) -> dict:
         else:
             bucket = "REVIEW"
             human = (
-                "Review [soft name pair] — phase 1 plans the Visio text change; "
+                "Check the soft name pair — phase 1 plans the Visio text change; "
                 "phase 2 writes it when soft is true"
             )
     else:
@@ -1776,10 +1776,12 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
         "A filled visio_text_differs with step_04_may_write=no stays for a person. "
         "catalog_ap_name and catalog_port come from DNAC, NCE, or LLDP. "
         "alignment_bucket is the technical class for step 05. "
+        "Open 03b_AP_Record.xlsx to look up one AP, including split catalog rows. "
+        "The Bucket table names the big bucket for each job. "
         "Row 1 = colored group, row 2 = field name."
     )
     summary["A2"].fill = note
-    summary.merge_cells("A2:D2")
+    summary.merge_cells("A2:E2")
     summary["A4"] = "Big bucket"
     summary["B4"] = "Count"
     summary["A4"].font = BOLD
@@ -1790,18 +1792,45 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
         summary.cell(row_i, 2, count)
         row_i += 1
     row_i += 1
-    summary.cell(row_i, 1, "Bucket").font = BOLD
-    summary.cell(row_i, 2, "Count").font = BOLD
-    summary.cell(row_i, 3, "No Visio text problem").font = BOLD
-    summary.cell(row_i, 4, "Visio text problem (planned)").font = BOLD
+    summary.cell(row_i, 1, "Big bucket").font = BOLD
+    summary.cell(row_i, 2, "Bucket").font = BOLD
+    summary.cell(row_i, 3, "Count").font = BOLD
+    summary.cell(row_i, 4, "No Visio text problem").font = BOLD
+    summary.cell(row_i, 5, "Visio text problem (planned)").font = BOLD
     row_i += 1
     story_visio_health = result.get("story_visio_text_health") or {}
+    try:
+        from story_03 import work_group_for
+    except ImportError:
+        work_group_for = None  # type: ignore
+    note_buckets = {"Export days misaligned", "LLDP contradicts a source"}
+    bucket_rows = []
     for name, count in (result.get("story_counts") or {}).items():
-        summary.cell(row_i, 1, name)
-        summary.cell(row_i, 2, count)
+        if name in note_buckets:
+            big = "Note"
+        elif work_group_for is not None:
+            big = work_group_for(name)
+        else:
+            big = ""
+        bucket_rows.append((big, name, count))
+    group_order = {
+        "Leave Visio unchanged": 0,
+        "Modify Visio": 1,
+        "Check LLDP": 2,
+        "Update the drawing": 3,
+        "Review migration": 4,
+        "Review source records": 5,
+        "Review this AP": 6,
+        "Note": 7,
+    }
+    bucket_rows.sort(key=lambda item: (group_order.get(item[0], 9), -int(item[2] or 0), item[1]))
+    for big, name, count in bucket_rows:
+        summary.cell(row_i, 1, big)
+        summary.cell(row_i, 2, name)
+        summary.cell(row_i, 3, count)
         health = story_visio_health.get(name) or {}
-        summary.cell(row_i, 3, health.get("ok", 0))
-        summary.cell(row_i, 4, health.get("problem", 0))
+        summary.cell(row_i, 4, health.get("ok", 0))
+        summary.cell(row_i, 5, health.get("problem", 0))
         row_i += 1
     pool_for_counts = list(result.get("all_results") or []) + list(
         result.get("visio_only_worklist") or []
@@ -1900,13 +1929,14 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
         hold = summary.cell(
             row_i,
             1,
-            "Those site folders still have more than one unmarked drawing. Mark or remove the older drawing when you can. Apply still writes the ready rows on the drawings that were read.",
+            "Step 04 writes a folder when the extra files are other sites, .vsd copies, or drawings with no APs. "
+            "Step 04 does not write a folder when two files both have APs, or a newer-looking file has no APs.",
         )
         hold.alignment = Alignment(wrap_text=True, vertical="top")
         summary.merge_cells(start_row=row_i, start_column=1, end_row=row_i, end_column=4)
         row_i += 1
     else:
-        summary.cell(row_i, 1, "None. Each site folder read for this compare has one unmarked drawing.")
+        summary.cell(row_i, 1, "None. Each site folder read for this compare has one current AP drawing.")
         row_i += 1
     row_i += 1
     page_review_pages = []
@@ -2008,17 +2038,27 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
         summary.cell(row_i, 1, "Rows on Soft pairs sheet")
         summary.cell(row_i, 2, soft_n)
         row_i += 2
-    summary.column_dimensions["A"].width = 78
-    summary.column_dimensions["B"].width = 16
+    summary.column_dimensions["A"].width = 28
+    summary.column_dimensions["B"].width = 52
+    summary.column_dimensions["C"].width = 12
+    summary.column_dimensions["D"].width = 24
+    summary.column_dimensions["E"].width = 28
 
     write_table(wb.create_sheet("All APs"), pool, main_cols, MAIN_03_COL_HEADER)
+    written_job_sheets = []
     for title, bucket in sheets:
+        job_rows = [
+            r for r in pool if r.get("bucket") == bucket or r.get("story_bucket") == bucket
+        ]
+        if not job_rows:
+            continue
         write_table(
             wb.create_sheet(title[:31]),
-            [r for r in pool if r.get("bucket") == bucket or r.get("story_bucket") == bucket],
+            job_rows,
             front,
             MAIN_03_COL_HEADER,
         )
+        written_job_sheets.append(title)
     write_table(
         wb.create_sheet("Visio fix ready"),
         [
@@ -2097,6 +2137,22 @@ def write_03_report(path: Path, result: dict, stats: dict, save_fn) -> Path:
         source_cols,
         {col: (col, "1F4E79") for col in source_cols},
     )
+    guide = wb.create_sheet("Open these sheets", 1)
+    guide["A1"] = "Open these sheets"
+    guide["A1"].font = BOLD
+    guide["A2"] = "1. Open 03b_AP_Record.xlsx to look up one AP. Use mac when two rows share one AP name."
+    guide["A3"] = "2. Open Summary. Big bucket is the group. Bucket is the job for that AP."
+    guide["A4"] = "3. Open All APs and filter work_group or bucket."
+    guide["A5"] = "4. Soft name pair stays a review row after phase 1. Phase 2 writes it only when soft is true."
+    guide["A6"] = "5. After phase 2, open 05 Needs a person. Person action is the job. Why says why step 04 did not finish that AP."
+    guide["A7"] = (
+        "6. If Summary names a site folder with more than one unmarked drawing, read that line. "
+        "Step 04 writes the folder when the extra files are other sites, .vsd copies, or drawings with no APs. "
+        "Step 04 does not write the folder when two files both have APs, or a newer-looking file has no APs."
+    )
+    if written_job_sheets:
+        guide["A8"] = "Job sheets with rows in this run: " + ", ".join(written_job_sheets)
+    guide.column_dimensions["A"].width = 120
     written = save_fn(wb, Path(path))
     try:
         from ap_record_03b import write_03b_ap_record
